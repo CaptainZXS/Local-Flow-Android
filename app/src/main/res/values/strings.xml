@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LocalFlow</string>
+    <string name="notification_channel_name">LocalFlow alerts</string>
+    <string name="notification_channel_description">Failure alerts for managed IP rules and app policies</string>
+</resources>
