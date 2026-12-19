@@ -49,6 +49,16 @@ Build from the repository root:
 Debug APK: `app/build/outputs/apk/debug/app-debug.apk`  
 Release APK (unsigned): `app/build/outputs/apk/release/app-release-unsigned.apk`
 
+### Testing notes
+
+- `./gradlew test` runs the JVM unit tests. `core:data`'s `RepositoryTest` uses Robolectric with
+  Room's native SQLite runtime, so on Linux ARM64 (`aarch64`) it requires Robolectric `4.18.1` or
+  newer; earlier Robolectric native runtimes ship only Linux x86_64, macOS, and Windows binaries.
+- Gradle daemon memory comes from `org.gradle.jvmargs`. Gradle gives
+  `$GRADLE_USER_HOME/gradle.properties` (`~/.gradle/gradle.properties`) precedence over this
+  project's `gradle.properties`, so a user-level value silently wins. The Kotlin/Compose/KSP
+  build needs real metaspace; a 256 MiB limit fails with `OutOfMemoryError: Metaspace`.
+
 ## Module layout
 
 ```text
@@ -65,7 +75,6 @@ feature/apps         App Selection screen, policy editor, installed-app picker
 feature/network      Network hub (Network Adapters + VPN Detection)
 feature/diagnostics  Diagnostics form, verdict/report cards, history
 feature/settings     Settings, import/export launchers, about
-web-preview/         Mandatory browser-based visual preview (demo data only, not the Android app)
 docs/                Requirements checklist and ADRs
 ```
 
@@ -82,18 +91,6 @@ docs/                Requirements checklist and ADRs
   used. Diagnostics use real TCP connects on bound sockets. UDP send success never proves delivery.
 - Package visibility uses a launcher `<queries>` declaration; `QUERY_ALL_PACKAGES` is not requested. Wi-Fi SSID/BSSID/MAC
   and location permissions are not requested.
-
-## Web preview
-
-`web-preview/` is a lightweight, dependency-free browser preview containing **demonstration data only**. It mirrors the
-native design for inspection and never performs Android networking.
-
-```bash
-./start-preview.sh
-```
-
-The script serves `web-preview/` on `0.0.0.0` (default port `4173`, override with `PREVIEW_PORT`). Open
-`http://localhost:4173/` or the harness forwarding URL.
 
 ## Data and privacy
 

@@ -76,7 +76,6 @@ The primary responsibilities of every coding agent are:
 4. Test the actual implementation repeatedly.
 5. Verify that the UI accurately represents backend state.
 6. Build a working Debug APK.
-7. Maintain an accessible localhost UI preview throughout development.
 
 **A visually attractive interface with fake backend functionality is not an acceptable implementation.**
 
@@ -370,67 +369,7 @@ Every list must display actual repository data.
 
 ---
 
-# 8. MANDATORY LOCALHOST UI PREVIEW
-
-**Always maintain a working browser-based localhost preview so the developer can inspect the application's UI during development.**
-
-This is a mandatory part of the development workflow, not an optional final step.
-
-### Native application versus browser preview
-
-The real application is a native Kotlin and Jetpack Compose Android application.
-
-The browser preview is a separate visual companion used to inspect the interface during development.
-
-Do not pretend that a web preview is the actual Android application.
-
-Do not replace native Android implementation with a web application.
-
-### Preview requirements
-
-Create or maintain a separate directory, preferably:
-
-`web-preview/`
-
-The preview should:
-
-- Match the native LocalFlow interface.
-- Include all seven main application areas.
-- Support working navigation.
-- Include representative dialogs, forms, cards, lists, and status indicators.
-- Be responsive to phone and desktop browser sizes.
-- Use clearly labelled demo data.
-- Provide useful sample interactions.
-- Avoid claiming that demo data represents real Android networking.
-- Be updated whenever major native screens or UI components change.
-
-Use a lightweight web technology stack. Avoid unnecessary dependencies.
-
-### Development server
-
-1. Inspect the available development environment.
-2. Check how the development harness exposes localhost.
-3. Choose an available port.
-4. Bind the server to `0.0.0.0` when required for harness access.
-5. Create a convenient launcher script.
-6. Start the preview server.
-7. Verify that the page loads successfully.
-8. Verify that navigation and interactions work.
-9. Keep the server running throughout development whenever the environment permits.
-
-Report the actual preview URL and port.
-
-Never invent a localhost URL or claim the preview works without testing it.
-
-If the server stops, restart it.
-
-If a preview issue occurs, fix it rather than ignoring it.
-
-**After completing each major UI phase, update the preview so the developer can see the latest interface.**
-
----
-
-# 9. REPEATED TESTING — MANDATORY
+# 8. REPEATED TESTING — MANDATORY
 
 Testing is one of the highest-priority responsibilities.
 
@@ -513,8 +452,7 @@ For each feature:
 6. Run the tests again.
 7. Test related features for regressions.
 8. Build the Android application.
-9. Inspect the UI preview.
-10. Record the actual test results.
+9. Record the actual test results.
 
 Do not proceed to another major phase while important failures remain unresolved.
 
@@ -531,7 +469,7 @@ Report the actual reason when a test cannot be executed.
 
 ---
 
-# 10. BUILD DEBUG APK REGULARLY
+# 9. BUILD DEBUG APK REGULARLY
 
 Building the Debug APK is mandatory.
 
@@ -572,7 +510,7 @@ If no Android device or emulator is available, report that installation and runt
 
 ---
 
-# 11. FREQUENT DEVELOPMENT CHECKPOINTS
+# 10. FREQUENT DEVELOPMENT CHECKPOINTS
 
 Work in small, verifiable phases.
 
@@ -595,7 +533,6 @@ Work in small, verifiable phases.
 - Establish navigation.
 - Establish persistence.
 - Build the initial Debug APK.
-- Start and verify localhost preview.
 
 ### Phase C — Networking Backend
 
@@ -606,7 +543,6 @@ Work in small, verifiable phases.
 - Test backend logic repeatedly.
 - Verify behavior using Android APIs.
 - Update Dashboard and Network screens.
-- Update localhost preview.
 - Build Debug APK.
 
 ### Phase D — Application Features
@@ -619,7 +555,6 @@ Work in small, verifiable phases.
 - Implement import/export.
 - Add appropriate tests.
 - Verify actual behavior.
-- Update localhost preview.
 - Build Debug APK.
 
 ### Phase E — Stabilization
@@ -634,13 +569,12 @@ Work in small, verifiable phases.
 - Build Debug and Release APKs.
 - Install and launch the Debug APK if possible.
 - Inspect Logcat.
-- Verify the localhost preview remains available.
 
 Do not mark a phase complete until its meaningful tests have passed or any blockers are explicitly documented.
 
 ---
 
-# 12. ERROR INVESTIGATION POLICY
+# 11. ERROR INVESTIGATION POLICY
 
 When something fails:
 
@@ -664,7 +598,7 @@ Do not repeatedly retry an operation without understanding why it failed.
 
 ---
 
-# 13. GIT SAFETY
+# 12. GIT SAFETY
 
 Before modifying files:
 
@@ -684,7 +618,7 @@ Only commit and push when requested or when the current task explicitly authoriz
 
 ---
 
-# 14. DOCUMENTATION MAINTENANCE
+# 13. DOCUMENTATION MAINTENANCE
 
 Keep documentation aligned with the real implementation.
 
@@ -709,7 +643,7 @@ Document important Android limitations and testing results.
 
 ---
 
-# 15. FINAL REPORT REQUIREMENTS
+# 14. FINAL REPORT REQUIREMENTS
 
 At the end of each significant task, provide a concise but informative report.
 
@@ -744,13 +678,6 @@ Include:
 - Exact APK path.
 - Installation and launch verification status.
 
-### Preview
-- Actual localhost URL.
-- Port.
-- Whether the server is still running.
-- Which screens are available.
-- Whether interactions were tested.
-
 ### Remaining work
 - Outstanding bugs.
 - Incomplete functionality.
@@ -761,7 +688,7 @@ Never exaggerate completion.
 
 ---
 
-# 16. NON-NEGOTIABLE RULES
+# 15. NON-NEGOTIABLE RULES
 
 1. Always read `README.md`.
 2. Always read `ANDROID_DEVELOPMENT_GUIDE.md`.
@@ -774,14 +701,12 @@ Never exaggerate completion.
 9. Test integration with Android APIs where possible.
 10. Build a Debug APK after every major phase.
 11. Verify the APK rather than trusting the build alone.
-12. Always maintain the localhost UI preview.
-13. Update the preview whenever the native UI changes significantly.
-14. Never fabricate network information or test results.
-15. Never claim unsupported VPN routing functionality.
-16. Never replace native Android functionality with a web mockup.
-17. Never modify the separate Windows LocalFlow project.
-18. Never silently ignore documentation conflicts.
-19. Never leave known critical failures unresolved while claiming completion.
-20. Always report what was actually implemented, tested, built, and verified.
+12. Never fabricate network information or test results.
+13. Never claim unsupported VPN routing functionality.
+14. Never replace native Android functionality with a web mockup.
+15. Never modify the separate Windows LocalFlow project.
+16. Never silently ignore documentation conflicts.
+17. Never leave known critical failures unresolved while claiming completion.
+18. Always report what was actually implemented, tested, built, and verified.
 
-**The ultimate objective is a real, stable, well-tested native Android application with correct backend behavior, an installable Debug APK, and a continuously accessible UI preview.**
+**The ultimate objective is a real, stable, well-tested native Android application with correct backend behavior and an installable Debug APK.**

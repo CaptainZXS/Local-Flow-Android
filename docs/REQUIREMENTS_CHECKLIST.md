@@ -16,8 +16,7 @@ This checklist is updated as the implementation and verification progress.
 | SDK `compileSdk/targetSdk 36`, `minSdk 29`, Java 17 | VERIFIED | Version catalog + app build |
 | Monitor Mode as initial release scope | VERIFIED | ADR 0002, engine, UI copy |
 | LocalFlow VPN Mode deferred / unavailable | VERIFIED | ADR 0002; feature flag false; no `VpnService` declared/started |
-| ADRs recorded | VERIFIED | `docs/adr/0001`–`0009` |
-| Localhost preview mechanism verified | VERIFIED | `web-preview/` served on `0.0.0.0:4173` via `start-preview.sh` |
+| ADRs recorded | VERIFIED | `docs/adr/0001`–`0008` |
 
 ## Phase 1 — Foundation and design system
 
@@ -82,13 +81,12 @@ This checklist is updated as the implementation and verification progress.
 | Requirement | Status | Notes |
 |---|---|---|
 | Unit tests executed and passing | VERIFIED | See final report |
-| Repository/Robolectric tests executed and passing | VERIFIED/NOT VERIFIED | See final report |
+| Repository/Robolectric tests executed and passing | VERIFIED | `RepositoryTest` 6/6 pass on Linux aarch64 with Robolectric 4.18.1 |
 | Lint executed | VERIFIED | See final report |
 | Debug APK built | VERIFIED | `app/build/outputs/apk/debug/app-debug.apk` |
 | Release APK built (unsigned) | VERIFIED | `app/build/outputs/apk/release/app-release-unsigned.apk` |
 | APK installed and launched on device/emulator | NOT VERIFIED | No device; `adb` is 0-byte stub |
 | Instrumented/Compose device tests compiled | VERIFIED | Not run — no device |
-| Localhost preview running | VERIFIED | `http://localhost:4173/` on `0.0.0.0` |
 
 ## Intentionally unavailable / not supported on Android
 
