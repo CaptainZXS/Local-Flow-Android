@@ -11,7 +11,7 @@ import com.localflow.android.data.repository.AppRuleRepository
 import com.localflow.android.data.repository.DiagnosticHistoryRepository
 import com.localflow.android.data.repository.IpRuleRepository
 import com.localflow.android.data.repository.SettingsRepository
-import com.localflow.android.model.AppPolicy
+import com.localflow.android.model.NetworkPolicy
 import com.localflow.android.model.DiagnosticOutcome
 import com.localflow.android.model.DiagnosticPathKind
 import com.localflow.android.model.DiagnosticReport
@@ -20,6 +20,7 @@ import com.localflow.android.model.IpPolicy
 import com.localflow.android.model.IpRuleDraft
 import com.localflow.android.model.OperatingMode
 import com.localflow.android.model.TcpProbeResult
+import com.localflow.android.model.VpnPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
@@ -137,27 +138,29 @@ class RepositoryTest {
     @Test
     fun appRuleCrudBaselineAndApproval() = runTest {
         val installed = InstalledApp("com.example.app", "Example", "1.0", 10, 500, isSystemApp = false)
-        val added = appRepo.add("com.example.app", null, AppPolicy.WI_FI_ONLY, "desc", installed, nowMs = 100)
+        val added = appRepo.add("com.example.app", null, NetworkPolicy.WIFI_ONLY, VpnPolicy.BYPASS_VPN, "desc", installed, nowMs = 100)
         assertTrue(added is EngineResult.Success)
         val rule = (added as EngineResult.Success).value
         assertEquals("Example", rule.name)
-        assertEquals(AppPolicy.WI_FI_ONLY, rule.policy)
+        assertEquals(NetworkPolicy.WIFI_ONLY, rule.networkPolicy)
+        assertEquals(VpnPolicy.BYPASS_VPN, rule.vpnPolicy)
         assertEquals(10L, rule.baseline?.versionCode)
 
-        val duplicate = appRepo.add("com.example.app", null, AppPolicy.DEFAULT, "", installed, 200)
+        val duplicate = appRepo.add("com.example.app", null, NetworkPolicy.SYSTEM_DEFAULT, VpnPolicy.DEFAULT, "", installed, 200)
         assertTrue(duplicate is EngineResult.Failure && (duplicate as EngineResult.Failure).error is LocalFlowError.Conflict)
 
-        val invalidPkg = appRepo.add("Not A Package", null, AppPolicy.DEFAULT, "", installed.copy(packageName = "Not A Package"), 200)
+        val invalidPkg = appRepo.add("Not A Package", null, NetworkPolicy.SYSTEM_DEFAULT, VpnPolicy.DEFAULT, "", installed.copy(packageName = "Not A Package"), 200)
         assertTrue(invalidPkg is EngineResult.Failure && (invalidPkg as EngineResult.Failure).error is LocalFlowError.Validation)
 
-        val wrongInstalled = appRepo.add("com.other.app", null, AppPolicy.DEFAULT, "", installed, 200)
+        val wrongInstalled = appRepo.add("com.other.app", null, NetworkPolicy.SYSTEM_DEFAULT, VpnPolicy.DEFAULT, "", installed, 200)
         assertTrue(wrongInstalled is EngineResult.Failure)
 
-        val updated = appRepo.update(rule.id, "Renamed", AppPolicy.THROUGH_VPN, "updated", nowMs = 300)
+        val updated = appRepo.update(rule.id, "Renamed", NetworkPolicy.SYSTEM_DEFAULT, VpnPolicy.THROUGH_VPN, "updated", nowMs = 300)
         assertTrue(updated is EngineResult.Success)
         val updatedRule = (updated as EngineResult.Success).value
         assertEquals("Renamed", updatedRule.name)
-        assertEquals(AppPolicy.THROUGH_VPN, updatedRule.policy)
+        assertEquals(NetworkPolicy.SYSTEM_DEFAULT, updatedRule.networkPolicy)
+        assertEquals(VpnPolicy.THROUGH_VPN, updatedRule.vpnPolicy)
         assertEquals(rule.packageName, updatedRule.packageName)
         assertEquals(rule.baseline, updatedRule.baseline)
 
@@ -178,10 +181,10 @@ class RepositoryTest {
     fun appRuleLimitIs256() = runTest {
         repeat(256) { index ->
             val pkg = "com.example.app$index"
-            val result = appRepo.add(pkg, "App $index", AppPolicy.DEFAULT, "", InstalledApp(pkg, "App $index", "1", 1, 1), index.toLong())
+            val result = appRepo.add(pkg, "App $index", NetworkPolicy.SYSTEM_DEFAULT, VpnPolicy.DEFAULT, "", InstalledApp(pkg, "App $index", "1", 1, 1), index.toLong())
             assertTrue(result is EngineResult.Success)
         }
-        val over = appRepo.add("com.example.over", "Over", AppPolicy.DEFAULT, "", InstalledApp("com.example.over", "Over", "1", 1, 1), 999)
+        val over = appRepo.add("com.example.over", "Over", NetworkPolicy.SYSTEM_DEFAULT, VpnPolicy.DEFAULT, "", InstalledApp("com.example.over", "Over", "1", 1, 1), 999)
         assertTrue(over is EngineResult.Failure)
         assertTrue((over as EngineResult.Failure).error.userMessage.contains("256"))
     }

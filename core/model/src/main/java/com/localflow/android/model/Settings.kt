@@ -3,8 +3,9 @@ package com.localflow.android.model
 import com.localflow.android.common.Limits
 
 /**
- * Persisted application settings. Only Monitor Mode is supported in this build; LOCALFLOW_VPN is
- * retained for import/forward compatibility and is rejected by the engine.
+ * Persisted application settings. Monitor Mode is the safe default. LocalFlow VPN Mode is
+ * available only when a real tunnel profile is configured and the user grants Android's VPN
+ * consent; importing a bundle always normalizes the mode to Monitor to avoid silently connecting.
  */
 data class Settings(
     val logLevel: String = "info",
@@ -59,24 +60,21 @@ object SettingsNormalizer {
             foregroundPollSeconds = poll,
             backgroundCheckMinutes = background,
             diagnosticTimeoutMs = timeout,
-            tunnelScope = TunnelScope.ALL_EXCEPT_WI_FI_ONLY,
         )
-        if (input.tunnelScope != TunnelScope.ALL_EXCEPT_WI_FI_ONLY) {
-            repairs += "tunnel scope '${input.tunnelScope}' is not available in this build; using ALL_EXCEPT_WI_FI_ONLY"
-        }
         return Result(normalized, repairs)
     }
 
     /**
-     * Import normalization additionally forces Monitor Mode because LocalFlow VPN Mode is unavailable.
-     * Returns the normalized settings plus a warning when the bundle requested VPN mode.
+     * Import normalization forces Monitor Mode: importing a bundle never starts or changes VPN
+     * routing on its own. Returns the normalized settings plus a warning when the bundle requested
+     * VPN mode; the user can select LocalFlow VPN Mode and connect explicitly afterwards.
      */
     fun normalizeForImport(input: Settings): Result {
         val base = normalize(input)
         if (base.settings.operatingMode != OperatingMode.MONITOR) {
             return base.copy(
                 settings = base.settings.copy(operatingMode = OperatingMode.MONITOR),
-                repairs = base.repairs + "operating mode '${input.operatingMode}' is not available in this build; normalized to MONITOR",
+                repairs = base.repairs + "operating mode '${input.operatingMode}' normalized to MONITOR for safety; importing a bundle never starts a VPN",
             )
         }
         return base

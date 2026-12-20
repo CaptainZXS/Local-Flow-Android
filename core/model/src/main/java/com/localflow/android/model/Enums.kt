@@ -29,13 +29,28 @@ enum class OperatingMode {
 
 @Serializable
 enum class TunnelScope {
+    /**
+     * Wire value retained for bundle compatibility with earlier builds. With independent
+     * network/VPN policy dimensions the disallowed list contains LocalFlow itself and enabled
+     * apps set to Bypass VPN; Default and Through VPN apps stay inside the tunnel.
+     */
     @SerialName("ALL_EXCEPT_WI_FI_ONLY") ALL_EXCEPT_WI_FI_ONLY,
     @SerialName("ONLY_THROUGH_VPN") ONLY_THROUGH_VPN;
 
     val displayName: String
         get() = when (this) {
-            ALL_EXCEPT_WI_FI_ONLY -> "All apps except WI-FI ONLY"
-            ONLY_THROUGH_VPN -> "Only THROUGH VPN apps"
+            ALL_EXCEPT_WI_FI_ONLY -> "All apps except Bypass VPN"
+            ONLY_THROUGH_VPN -> "Only Through VPN apps"
+        }
+
+    val explanation: String
+        get() = when (this) {
+            ALL_EXCEPT_WI_FI_ONLY ->
+                "Disallowed-app list: LocalFlow itself and enabled apps set to Bypass VPN stay outside " +
+                    "LocalFlow's tunnel. Default and Through VPN apps use the tunnel."
+            ONLY_THROUGH_VPN ->
+                "Allowed-app list: only enabled apps set to Through VPN use LocalFlow's tunnel. " +
+                    "Every other app, including LocalFlow itself, stays outside it. An empty list is not established."
         }
 }
 
@@ -52,43 +67,14 @@ enum class IpPolicy {
 
     val title: String
         get() = when (this) {
-            BYPASS_VPN -> "Bypass VPN — keep this host on the physical network (BYPASS_VPN)"
+            BYPASS_VPN -> "Bypass VPN — saved configuration, not enforced by the selected engine (BYPASS_VPN)"
             THROUGH_VPN -> "Through VPN — planned, not enforced by LocalFlow (THROUGH_VPN)"
         }
 
     val explanation: String
         get() = when (this) {
-            BYPASS_VPN -> "In LocalFlow VPN Mode on Android 13+, excluded from LocalFlow's own tunnel. Never overrides a third-party VPN."
+            BYPASS_VPN -> "Saved and shown as CONFIGURED. The selected WireGuard engine exposes no per-destination excludeRoute hook, so LocalFlow VPN does not exclude this IP from its tunnel. Never overrides a third-party VPN."
             THROUGH_VPN -> "Saved and shown as PLANNED. No route or tunnel change."
-        }
-}
-
-@Serializable
-enum class AppPolicy {
-    @SerialName("THROUGH_VPN") THROUGH_VPN,
-    @SerialName("WI-FI_ONLY") WI_FI_ONLY,
-    @SerialName("DEFAULT") DEFAULT;
-
-    /** Exact product terminology. */
-    val displayName: String
-        get() = when (this) {
-            THROUGH_VPN -> "THROUGH VPN"
-            WI_FI_ONLY -> "WI-FI ONLY (BYPASS VPN)"
-            DEFAULT -> "DEFAULT"
-        }
-
-    val shortBadge: String
-        get() = when (this) {
-            THROUGH_VPN -> "THROUGH VPN"
-            WI_FI_ONLY -> "WI-FI ONLY (BYPASS)"
-            DEFAULT -> "DEFAULT"
-        }
-
-    val explanation: String
-        get() = when (this) {
-            THROUGH_VPN -> "Keep the app on the active VPN. In Monitor Mode this is a saved preference only."
-            WI_FI_ONLY -> "Keep the app on the local network and bypass a VPN. In Monitor Mode this is a saved preference only."
-            DEFAULT -> "Leave the app on the system's normal routing. In Monitor Mode this is a saved preference only."
         }
 }
 

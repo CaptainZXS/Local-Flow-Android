@@ -26,6 +26,10 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.isReturnDefaultValues = true
     }
+    sourceSets {
+        // Expose the exported Room schemas to the Robolectric migration tests.
+        getByName("test").assets.srcDir("$projectDir/schemas")
+    }
     ksp {
         arg("room.schemaLocation", "$projectDir/schemas")
         arg("room.incremental", "true")

@@ -5,7 +5,6 @@ import android.net.Uri
 import com.localflow.android.common.EngineResult
 import com.localflow.android.common.Limits
 import com.localflow.android.common.LocalFlowError
-import com.localflow.android.model.AppPolicy
 import com.localflow.android.model.AppRule
 import com.localflow.android.model.AppRuleView
 import com.localflow.android.model.CatalogSummary
@@ -17,6 +16,7 @@ import com.localflow.android.model.ImportSummary
 import com.localflow.android.model.IpRule
 import com.localflow.android.model.IpRuleDraft
 import com.localflow.android.model.IpRuleView
+import com.localflow.android.model.NetworkPolicy
 import com.localflow.android.model.OnboardingState
 import com.localflow.android.model.OperatingMode
 import com.localflow.android.model.ServerConnectivityReport
@@ -26,6 +26,9 @@ import com.localflow.android.model.ServerTestProgress
 import com.localflow.android.model.Settings
 import com.localflow.android.model.TunnelScope
 import com.localflow.android.model.UiMessage
+import com.localflow.android.model.VpnPolicy
+import com.localflow.android.model.VpnProfileSummary
+import com.localflow.android.model.VpnRuntimeSnapshot
 import com.localflow.android.model.VpnUserChoice
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,11 +52,18 @@ interface LocalFlowEngine {
     suspend fun addAppRule(
         packageName: String,
         displayName: String?,
-        policy: AppPolicy,
+        networkPolicy: NetworkPolicy,
+        vpnPolicy: VpnPolicy,
         description: String,
     ): EngineResult<AppRule>
 
-    suspend fun updateAppRule(id: String, displayName: String?, policy: AppPolicy, description: String): EngineResult<AppRule>
+    suspend fun updateAppRule(
+        id: String,
+        displayName: String?,
+        networkPolicy: NetworkPolicy,
+        vpnPolicy: VpnPolicy,
+        description: String,
+    ): EngineResult<AppRule>
     suspend fun deleteAppRule(id: String): EngineResult<Unit>
     suspend fun setAppRuleEnabled(id: String, enabled: Boolean): EngineResult<Unit>
     suspend fun approveAppBaseline(id: String): EngineResult<AppRule>
@@ -64,6 +74,17 @@ interface LocalFlowEngine {
     suspend fun updateSettings(transform: (Settings) -> Settings): EngineResult<Settings>
     suspend fun setOperatingMode(mode: OperatingMode): EngineResult<Settings>
     suspend fun setTunnelScope(scope: TunnelScope): EngineResult<Settings>
+
+    /** Validates and stores a WireGuard profile encrypted at rest; refused while connected. */
+    suspend fun saveVpnProfile(configText: String): EngineResult<VpnProfileSummary>
+    suspend fun clearVpnProfile(): EngineResult<Unit>
+
+    /**
+     * Establishes LocalFlow VPN using the stored profile and current policies. The UI must have
+     * obtained Android VPN consent through VpnService.prepare() before calling this.
+     */
+    suspend fun connectVpn(): EngineResult<VpnRuntimeSnapshot>
+    suspend fun disconnectVpn(): EngineResult<VpnRuntimeSnapshot>
 
     suspend fun exportBundle(uri: Uri): EngineResult<ExportSummary>
     suspend fun importBundle(uri: Uri): EngineResult<ImportSummary>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!--
+      LocalFlow gets its VPN interface from the official WireGuard tunnel library
+      (com.wireguard.android:tunnel). Its AAR manifest contributes
+      com.wireguard.android.backend.GoBackend$VpnService with
+      android:permission="android.permission.BIND_VPN_SERVICE" and exported=false.
+      Opening the tunnel always requires the user's consent through VpnService.prepare().
+      No new manifest permission is introduced by this module.
+    -->
+
+</manifest>

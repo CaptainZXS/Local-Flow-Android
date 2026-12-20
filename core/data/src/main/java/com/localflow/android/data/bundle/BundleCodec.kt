@@ -8,15 +8,17 @@ import com.localflow.android.common.PackageNames
 import com.localflow.android.common.RuleIds
 import com.localflow.android.common.TextSanitizer
 import com.localflow.android.common.TimeFormatter
-import com.localflow.android.model.AppPolicy
 import com.localflow.android.model.AppRule
 import com.localflow.android.model.IpPolicy
 import com.localflow.android.model.IpRule
+import com.localflow.android.model.LegacyAppPolicyMapping
+import com.localflow.android.model.NetworkPolicy
 import com.localflow.android.model.OperatingMode
 import com.localflow.android.model.PackageBaseline
 import com.localflow.android.model.Settings
 import com.localflow.android.model.SettingsNormalizer
 import com.localflow.android.model.TunnelScope
+import com.localflow.android.model.VpnPolicy
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -89,7 +91,10 @@ data class AppRuleDto(
     val name: String? = null,
     val packageName: String? = null,
     val path: String? = null,
+    /** Legacy combined policy, kept for Windows interop. Android prefers the two fields below. */
     val policy: String? = null,
+    val networkPolicy: String? = null,
+    val vpnPolicy: String? = null,
     val description: String? = null,
     val enabled: Boolean? = null,
     val fileSize: Long? = null,
@@ -169,7 +174,9 @@ object BundleCodec {
                     id = rule.id,
                     name = rule.name,
                     packageName = rule.packageName,
-                    policy = rule.policy.name,
+                    policy = LegacyAppPolicyMapping.toLegacyProjection(rule.networkPolicy, rule.vpnPolicy),
+                    networkPolicy = rule.networkPolicy.name,
+                    vpnPolicy = rule.vpnPolicy.name,
                     description = rule.description,
                     enabled = rule.enabled,
                     baseline = rule.baseline?.let { baseline ->
@@ -432,15 +439,20 @@ object BundleCodec {
                 skippedInvalid++
                 return@forEach
             }
-            val policy = when (dto.policy?.trim()?.uppercase(Locale.US)) {
-                "THROUGH_VPN" -> AppPolicy.THROUGH_VPN
-                "WI_FI_ONLY", "WI-FI_ONLY" -> AppPolicy.WI_FI_ONLY
-                null, "", "DEFAULT" -> AppPolicy.DEFAULT
-                else -> {
-                    notes.add("unknown app-policy value normalized to DEFAULT")
-                    AppPolicy.DEFAULT
-                }
+            val legacy = LegacyAppPolicyMapping.fromLegacy(dto.policy)
+            val parsedNetwork = NetworkPolicy.fromWire(dto.networkPolicy)
+            val parsedVpn = VpnPolicy.fromWire(dto.vpnPolicy)
+            if (dto.networkPolicy != null && parsedNetwork == null) {
+                notes.add("unknown app network policy normalized to SYSTEM_DEFAULT")
             }
+            if (dto.vpnPolicy != null && parsedVpn == null) {
+                notes.add("unknown app VPN policy normalized to DEFAULT")
+            }
+            if ((dto.networkPolicy == null) != (dto.vpnPolicy == null)) {
+                notes.add("incomplete app policy dimensions completed from the legacy policy")
+            }
+            val networkPolicy = parsedNetwork ?: legacy.network
+            val vpnPolicy = parsedVpn ?: legacy.vpn
             val baseline = dto.baseline?.let { raw ->
                 val versionCode = raw.versionCode
                 if (versionCode == null || versionCode < 0) {
@@ -469,7 +481,8 @@ object BundleCodec {
                 id = id,
                 name = TextSanitizer.cleanName(dto.name, packageName),
                 packageName = packageName,
-                policy = policy,
+                networkPolicy = networkPolicy,
+                vpnPolicy = vpnPolicy,
                 description = TextSanitizer.cleanDescription(dto.description),
                 enabled = dto.enabled ?: true,
                 baseline = baseline,

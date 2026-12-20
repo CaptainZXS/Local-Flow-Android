@@ -294,13 +294,33 @@ private fun VpnDetectionTab(view: EngineView, onRefresh: () -> Unit) {
                 text = if (vpn.defaultNetworkIsVpn) "DEFAULT IS VPN" else "DEFAULT IS NOT VPN",
                 color = if (vpn.defaultNetworkIsVpn) LfPalette.Purple else LfPalette.MutedText,
             )
-            LfBadge("LOCALFLOW VPN: NOT CONNECTED", LfPalette.MutedText)
+            val runtime = view.vpnRuntime
+            LfBadge(
+                text = when {
+                    runtime.session.isActive -> "LOCALFLOW VPN: ${runtime.sessionLabel.uppercase()}"
+                    runtime.profileConfigured -> "LOCALFLOW VPN: ${runtime.sessionLabel.uppercase()}"
+                    else -> "LOCALFLOW VPN: NOT CONFIGURED"
+                },
+                color = when {
+                    runtime.session == com.localflow.android.model.VpnSessionState.ESTABLISHED -> LfPalette.Success
+                    runtime.session.isActive -> LfPalette.Cyan
+                    runtime.session == com.localflow.android.model.VpnSessionState.BLOCKED_OR_FAILED -> LfPalette.Danger
+                    else -> LfPalette.MutedText
+                },
+            )
         }
         Spacer(Modifier.height(10.dp))
         LfInfoRow("Default network", vpn.defaultTransportLabel)
         LfInfoRow("VPN networks observed", vpn.vpnNetworkCount.toString())
         LfInfoRow("Owner category", vpn.owner.label)
-        LfInfoRow("LocalFlow VPN Mode", "Unavailable in this build — no VpnService or consent request")
+        LfInfoRow("LocalFlow VPN Mode", view.operatingMode.displayName)
+        LfInfoRow("LocalFlow VPN session", view.vpnRuntime.sessionLabel)
+        LfInfoRow("LocalFlow VPN upstream", view.vpnRuntime.upstreamLabel)
+        LfInfoRow("LocalFlow interface plan", view.vpnRuntime.planLabel)
+        LfInfoRow("LocalFlow profile", if (view.vpnRuntime.profileConfigured) "Saved encrypted (WireGuard)" else "Not configured")
+        view.vpnRuntime.lastError?.let { error ->
+            LfInfoRow("LocalFlow VPN last error", error, valueColor = LfPalette.Warning)
+        }
         LfInfoRow("Observed", TimeFormatter.formatTimeOfDay(vpn.observedAtEpochMs))
     }
 
@@ -340,7 +360,7 @@ private fun VpnDetectionTab(view: EngineView, onRefresh: () -> Unit) {
         )
         Spacer(Modifier.height(8.dp))
         Text(
-            text = "Android reports whether a network uses the VPN transport. LocalFlow reports that signal, whether it is the system default network, and the VPN network count. It never identifies a provider from package names, interface names, or installed apps.",
+            text = "Android reports whether a network uses the VPN transport. LocalFlow reports that signal, whether it is the system default network, and the VPN network count. For any VPN other than LocalFlow's own WireGuard session, Android does not expose the provider identity, so LocalFlow shows 'VPN detected — provider unknown.' It never guesses a provider from package names, interface names, or installed apps.",
             style = MaterialTheme.typography.bodySmall,
             color = LfPalette.MainText,
         )
@@ -360,7 +380,7 @@ private fun VpnDetectionTab(view: EngineView, onRefresh: () -> Unit) {
     }
 
     LfBanner(
-        text = "If no VPN transport is observed, that does not prove no VPN is installed or connected for other apps. If a VPN is observed, LocalFlow cannot verify or change its split-tunnel list, routes, or kill switch.",
+        text = "If no VPN transport is observed, that does not prove no VPN is installed or connected for other apps. For LocalFlow's own VPN, LocalFlow reports only its own session and interface plan; it cannot verify another app's packets. For any other VPN, LocalFlow cannot verify or change its split-tunnel list, routes, or kill switch.",
         kind = LfBannerKind.WARNING,
         title = "Detection is not enforcement",
     )

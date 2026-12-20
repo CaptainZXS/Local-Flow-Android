@@ -44,20 +44,53 @@ class StatusClassifierTest {
     }
 
     @Test
-    fun vpnModeIsNeverClaimedInThisBuild() {
+    fun vpnModeIpRulesNeverClaimRouteApplication() {
         val configured = StatusClassifier.classifyIpRule(baseRule, OperatingMode.LOCALFLOW_VPN)
         assertEquals(RuleStatus.CONFIGURED, configured.status)
-        assertTrue(configured.detail.contains("not available in this build"))
+        assertTrue(configured.detail.contains("no per-destination exclusion"))
+        assertFalse(configured.enforcementLabel.contains("Enforced"))
+
+        val established = StatusClassifier.classifyIpRule(
+            baseRule,
+            OperatingMode.LOCALFLOW_VPN,
+            vpnRuntime = VpnRuntimeSnapshot(
+                engineAvailable = true,
+                session = VpnSessionState.ESTABLISHED,
+                activePlanFingerprint = "abc",
+            ),
+        )
+        assertEquals(RuleStatus.CONFIGURED, established.status)
+        assertTrue(established.detail.contains("not excluded from LocalFlow's tunnel"))
+    }
+
+    @Test
+    fun vpnModeAppRulesRequireEngineAndProfile() {
         val app = AppRule(
             id = "aaaaaaaaaaaaaaaa", name = "Chrome", packageName = "com.android.chrome",
-            policy = AppPolicy.THROUGH_VPN, createdAtEpochMs = 1, updatedAtEpochMs = 1,
+            networkPolicy = NetworkPolicy.SYSTEM_DEFAULT, vpnPolicy = VpnPolicy.THROUGH_VPN,
+            createdAtEpochMs = 1, updatedAtEpochMs = 1,
             baseline = PackageBaseline(10, "130", 1),
         )
         val installed = InstalledApp("com.android.chrome", "Chrome", "130", 10, 1)
         val inspection = BaselineInspector.inspect(app, installed)
-        val evaluation = StatusClassifier.classifyAppRule(app, OperatingMode.LOCALFLOW_VPN, inspection)
-        assertEquals(RuleStatus.CONFIGURED, evaluation.status)
-        assertTrue(evaluation.detail.contains("not available in this build"))
+        val noEngine = StatusClassifier.classifyAppRule(app, OperatingMode.LOCALFLOW_VPN, inspection)
+        assertEquals(RuleStatus.CONFIGURED, noEngine.status)
+        assertEquals(PolicyExecutionResult.VERIFICATION_REQUIRED, noEngine.combination.result)
+        assertTrue(noEngine.detail.contains("no upstream tunnel engine"))
+
+        val profile = VpnProfileSummary(
+            endpointHost = "vpn.example.test", endpointPort = 51820,
+            interfaceAddressCount = 1, dnsServerCount = 1, mtu = 1280,
+            peerCount = 1, ipv4DefaultRoute = true, ipv6DefaultRoute = false,
+        )
+        val disconnected = StatusClassifier.classifyAppRule(
+            app, OperatingMode.LOCALFLOW_VPN, inspection,
+            localFlowVpnAvailable = true,
+            vpnRuntime = VpnRuntimeSnapshot(engineAvailable = true, profile = profile),
+        )
+        assertEquals(RuleStatus.CONFIGURED, disconnected.status)
+        assertEquals(PolicyExecutionResult.CONFIGURED_ONLY, disconnected.combination.result)
+        assertTrue(disconnected.detail.contains("not currently connected"))
     }
 
     @Test
@@ -73,15 +106,16 @@ class StatusClassifierTest {
     fun appRuleClassificationMonitor() {
         val rule = AppRule(
             id = "aaaaaaaaaaaaaaaa", name = "Chrome", packageName = "com.android.chrome",
-            policy = AppPolicy.WI_FI_ONLY, createdAtEpochMs = 1, updatedAtEpochMs = 1,
+            networkPolicy = NetworkPolicy.WIFI_ONLY, vpnPolicy = VpnPolicy.BYPASS_VPN,
+            createdAtEpochMs = 1, updatedAtEpochMs = 1,
             baseline = PackageBaseline(100, "1.0", 500),
         )
         val installed = InstalledApp("com.android.chrome", "Chrome", "1.0", 100, 500)
 
         val ok = StatusClassifier.classifyAppRule(rule, OperatingMode.MONITOR, BaselineInspector.inspect(rule, installed))
         assertEquals(RuleStatus.CONFIGURED, ok.status)
-        assertEquals("Not enforced · Monitor Mode", ok.enforcementLabel)
-        assertTrue(ok.detail.contains("configured but not enforced"))
+        assertEquals("Not supported by Android", ok.enforcementLabel)
+        assertTrue(ok.detail.contains("no public API"))
 
         val changed = StatusClassifier.classifyAppRule(
             rule, OperatingMode.MONITOR,
@@ -123,7 +157,8 @@ class StatusClassifierTest {
 
         val appRule = AppRule(
             id = "aaaaaaaaaaaaaaaa", name = "Chrome", packageName = "com.android.chrome",
-            policy = AppPolicy.WI_FI_ONLY, createdAtEpochMs = 1, updatedAtEpochMs = 1,
+            networkPolicy = NetworkPolicy.WIFI_ONLY, vpnPolicy = VpnPolicy.BYPASS_VPN,
+            createdAtEpochMs = 1, updatedAtEpochMs = 1,
             baseline = PackageBaseline(100, "1.0", 500),
         )
         val installed = InstalledApp("com.android.chrome", "Chrome", "1.0", 100, 500)
@@ -135,6 +170,9 @@ class StatusClassifierTest {
         val appSummary = StatusClassifier.summarizeApps(listOf(appView))
         assertEquals(1, appSummary.total)
         assertEquals(1, appSummary.wifiOnly)
+        assertEquals(1, appSummary.bypassVpn)
+        assertEquals(0, appSummary.throughVpn)
+        assertEquals(0, appSummary.defaultVpn)
         assertEquals(0, appSummary.failures)
     }
 
@@ -172,20 +210,63 @@ class SerializationTest {
 
     @Test
     fun policyWireValuesMatchProductTerminology() {
-        val policies = AppPolicy.entries.map { it.name to it.displayName }.toMap()
-        assertEquals("THROUGH VPN", policies["THROUGH_VPN"])
-        assertEquals("WI-FI ONLY (BYPASS VPN)", policies["WI_FI_ONLY"])
-        assertEquals("DEFAULT", policies["DEFAULT"])
+        assertEquals(
+            listOf("SYSTEM_DEFAULT", "WIFI_ONLY", "MOBILE_DATA_ONLY"),
+            NetworkPolicy.entries.map { it.name },
+        )
+        assertEquals(listOf("DEFAULT", "THROUGH_VPN", "BYPASS_VPN"), VpnPolicy.entries.map { it.name })
+        assertEquals("System Default", NetworkPolicy.SYSTEM_DEFAULT.displayName)
+        assertEquals("Wi-Fi Only", NetworkPolicy.WIFI_ONLY.displayName)
+        assertEquals("Mobile Data Only", NetworkPolicy.MOBILE_DATA_ONLY.displayName)
+        assertEquals("Through VPN", VpnPolicy.THROUGH_VPN.displayName)
+        assertEquals("Bypass VPN", VpnPolicy.BYPASS_VPN.displayName)
+        assertEquals("Default VPN Policy", VpnPolicy.DEFAULT.displayName)
         assertEquals("BYPASS_VPN", IpPolicy.BYPASS_VPN.name)
         assertEquals("THROUGH_VPN", IpPolicy.THROUGH_VPN.name)
         assertEquals("BYPASS VPN", IpPolicy.BYPASS_VPN.badge)
         assertEquals("THROUGH VPN · PLANNED", IpPolicy.THROUGH_VPN.badge)
 
-        assertEquals("\"THROUGH_VPN\"", json.encodeToString(AppPolicy.THROUGH_VPN))
-        assertEquals("\"WI-FI_ONLY\"", json.encodeToString(AppPolicy.WI_FI_ONLY))
-        assertEquals("\"DEFAULT\"", json.encodeToString(AppPolicy.DEFAULT))
-        assertEquals(AppPolicy.WI_FI_ONLY, json.decodeFromString<AppPolicy>("\"WI-FI_ONLY\""))
+        assertEquals("\"WIFI_ONLY\"", json.encodeToString(NetworkPolicy.WIFI_ONLY))
+        assertEquals(NetworkPolicy.WIFI_ONLY, json.decodeFromString<NetworkPolicy>("\"WIFI_ONLY\""))
+        assertEquals("\"BYPASS_VPN\"", json.encodeToString(VpnPolicy.BYPASS_VPN))
+        assertEquals(VpnPolicy.BYPASS_VPN, json.decodeFromString<VpnPolicy>("\"BYPASS_VPN\""))
         assertEquals(IpPolicy.BYPASS_VPN, json.decodeFromString<IpPolicy>("\"BYPASS_VPN\""))
+    }
+
+    @Test
+    fun legacyCombinedPolicyMappingIsConservative() {
+        assertEquals(
+            LegacyAppPolicyMapping.Legacy(NetworkPolicy.SYSTEM_DEFAULT, VpnPolicy.THROUGH_VPN),
+            LegacyAppPolicyMapping.fromLegacy("THROUGH_VPN"),
+        )
+        assertEquals(
+            LegacyAppPolicyMapping.Legacy(NetworkPolicy.WIFI_ONLY, VpnPolicy.BYPASS_VPN),
+            LegacyAppPolicyMapping.fromLegacy("WI_FI_ONLY"),
+        )
+        assertEquals(
+            LegacyAppPolicyMapping.Legacy(NetworkPolicy.SYSTEM_DEFAULT, VpnPolicy.DEFAULT),
+            LegacyAppPolicyMapping.fromLegacy("DEFAULT"),
+        )
+        assertEquals(
+            LegacyAppPolicyMapping.Legacy(NetworkPolicy.SYSTEM_DEFAULT, VpnPolicy.DEFAULT),
+            LegacyAppPolicyMapping.fromLegacy(null),
+        )
+        assertEquals(
+            LegacyAppPolicyMapping.Legacy(NetworkPolicy.SYSTEM_DEFAULT, VpnPolicy.DEFAULT),
+            LegacyAppPolicyMapping.fromLegacy("unknown-future-value"),
+        )
+        assertEquals(
+            "THROUGH_VPN",
+            LegacyAppPolicyMapping.toLegacyProjection(NetworkPolicy.WIFI_ONLY, VpnPolicy.THROUGH_VPN),
+        )
+        assertEquals(
+            "WI_FI_ONLY",
+            LegacyAppPolicyMapping.toLegacyProjection(NetworkPolicy.WIFI_ONLY, VpnPolicy.BYPASS_VPN),
+        )
+        assertEquals(
+            "DEFAULT",
+            LegacyAppPolicyMapping.toLegacyProjection(NetworkPolicy.MOBILE_DATA_ONLY, VpnPolicy.DEFAULT),
+        )
     }
 
     @Test
@@ -360,7 +441,7 @@ class VpnObservationTest {
         assertTrue(observation.defaultNetworkIsVpn)
         assertTrue(observation.isThirdPartyVpnObserved)
         assertEquals(VpnOwnerCategory.THIRD_PARTY_OR_UNKNOWN, observation.owner)
-        assertTrue(observation.summary.contains("Third-party VPN: detected"))
+        assertTrue(observation.summary.contains("VPN detected — provider unknown."))
     }
 
     @Test
@@ -413,7 +494,8 @@ class SettingsAndBaselineTest {
         assertEquals(5, result.settings.foregroundPollSeconds)
         assertEquals(30, result.settings.backgroundCheckMinutes)
         assertEquals(10_000, result.settings.diagnosticTimeoutMs)
-        assertEquals(TunnelScope.ALL_EXCEPT_WI_FI_ONLY, result.settings.tunnelScope)
+        assertEquals(TunnelScope.ONLY_THROUGH_VPN, result.settings.tunnelScope)
+        assertEquals(OperatingMode.LOCALFLOW_VPN, result.settings.operatingMode)
         assertTrue(result.repairs.isNotEmpty())
 
         val imported = SettingsNormalizer.normalizeForImport(Settings(operatingMode = OperatingMode.LOCALFLOW_VPN))

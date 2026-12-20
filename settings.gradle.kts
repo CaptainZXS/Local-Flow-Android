@@ -41,6 +41,7 @@ include(
     ":core:data",
     ":core:domain",
     ":network:android",
+    ":network:vpn",
     ":feature:dashboard",
     ":feature:onboarding",
     ":feature:rules",

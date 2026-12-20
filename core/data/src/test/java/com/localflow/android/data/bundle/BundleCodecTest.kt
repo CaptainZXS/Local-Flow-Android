@@ -3,7 +3,7 @@ package com.localflow.android.data.bundle
 import com.localflow.android.common.EngineResult
 import com.localflow.android.common.Limits
 import com.localflow.android.common.LocalFlowError
-import com.localflow.android.model.AppPolicy
+import com.localflow.android.model.NetworkPolicy
 import com.localflow.android.model.AppRule
 import com.localflow.android.model.IpPolicy
 import com.localflow.android.model.IpRule
@@ -11,6 +11,7 @@ import com.localflow.android.model.OperatingMode
 import com.localflow.android.model.PackageBaseline
 import com.localflow.android.model.Settings
 import com.localflow.android.model.TunnelScope
+import com.localflow.android.model.VpnPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -46,7 +47,7 @@ class BundleCodecTest {
     private val appRules = listOf(
         AppRule(
             id = "aaaaaaaaaaaaaaaa", name = "Chrome", packageName = "com.android.chrome",
-            policy = AppPolicy.WI_FI_ONLY, description = "Browser", enabled = true,
+            networkPolicy = NetworkPolicy.WIFI_ONLY, vpnPolicy = VpnPolicy.BYPASS_VPN, description = "Browser", enabled = true,
             baseline = PackageBaseline(1300, "130.0.1", 1_700_000_000_000),
             createdAtEpochMs = 1_700_000_000_000, updatedAtEpochMs = 1_700_000_000_000,
         ),
@@ -188,11 +189,13 @@ class BundleCodecTest {
         assertEquals(IpPolicy.BYPASS_VPN, bundle.ipRules.first { it.ip == "10.0.0.1" }.policy)
         assertEquals(null, bundle.ipRules.first { it.ip == "10.0.0.1" }.port)
         assertEquals(1, bundle.appRules.size)
+        assertEquals(NetworkPolicy.WIFI_ONLY, bundle.appRules.single().networkPolicy)
+        assertEquals(VpnPolicy.BYPASS_VPN, bundle.appRules.single().vpnPolicy)
         assertEquals(3, bundle.skippedAppRules)
         assertEquals(OperatingMode.MONITOR, bundle.settings.operatingMode)
-        assertEquals(TunnelScope.ALL_EXCEPT_WI_FI_ONLY, bundle.settings.tunnelScope)
+        assertEquals(TunnelScope.ONLY_THROUGH_VPN, bundle.settings.tunnelScope)
         assertTrue(bundle.repairs.any { it.contains("operating mode") })
-        assertTrue(bundle.repairs.any { it.contains("tunnel scope") })
+        assertFalse(bundle.repairs.any { it.contains("tunnel scope") })
         assertTrue(bundle.repairs.any { it.contains("out-of-range") })
         assertTrue(bundle.repairs.any { it.contains("unknown IP-rule policy") })
     }
@@ -274,5 +277,43 @@ class BundleCodecTest {
         listOf("status", "ROUTE_APPLIED", "logs", "history", "password", "token", "ssid", "bssid").forEach { forbidden ->
             assertFalse("Bundle should not contain $forbidden", json.contains(forbidden, ignoreCase = true))
         }
+    }
+
+    @Test
+    fun independentPolicyDimensionsRoundTripAndLegacyValuesMapConservatively() {
+        val json = BundleCodec.encode(
+            settings,
+            ipRules,
+            listOf(
+                AppRule(
+                    id = "aaaaaaaaaaaaaaaa", name = "WiFiThrough", packageName = "com.example.wifi",
+                    networkPolicy = NetworkPolicy.WIFI_ONLY, vpnPolicy = VpnPolicy.THROUGH_VPN,
+                    createdAtEpochMs = 1, updatedAtEpochMs = 1,
+                ),
+            ),
+            exportedAtMs = 10,
+        )
+        val decoded = (BundleCodec.decodeString(json, nowMs = 20) as EngineResult.Success).value
+        assertEquals(NetworkPolicy.WIFI_ONLY, decoded.appRules.single().networkPolicy)
+        assertEquals(VpnPolicy.THROUGH_VPN, decoded.appRules.single().vpnPolicy)
+
+        val legacy = """
+            {"app":"LocalFlow","version":1,"appRules":[
+              {"packageName":"com.example.through","policy":"THROUGH_VPN"},
+              {"packageName":"com.example.wifi","policy":"WI-FI_ONLY"},
+              {"packageName":"com.example.default","policy":"DEFAULT"},
+              {"packageName":"com.example.explicit","policy":"DEFAULT","networkPolicy":"MOBILE_DATA_ONLY","vpnPolicy":"BYPASS_VPN"}
+            ]}
+        """.trimIndent()
+        val legacyBundle = (BundleCodec.decodeString(legacy, nowMs = 30) as EngineResult.Success).value
+        val byPkg = legacyBundle.appRules.associateBy { it.packageName }
+        assertEquals(NetworkPolicy.SYSTEM_DEFAULT, byPkg.getValue("com.example.through").networkPolicy)
+        assertEquals(VpnPolicy.THROUGH_VPN, byPkg.getValue("com.example.through").vpnPolicy)
+        assertEquals(NetworkPolicy.WIFI_ONLY, byPkg.getValue("com.example.wifi").networkPolicy)
+        assertEquals(VpnPolicy.BYPASS_VPN, byPkg.getValue("com.example.wifi").vpnPolicy)
+        assertEquals(NetworkPolicy.SYSTEM_DEFAULT, byPkg.getValue("com.example.default").networkPolicy)
+        assertEquals(VpnPolicy.DEFAULT, byPkg.getValue("com.example.default").vpnPolicy)
+        assertEquals(NetworkPolicy.MOBILE_DATA_ONLY, byPkg.getValue("com.example.explicit").networkPolicy)
+        assertEquals(VpnPolicy.BYPASS_VPN, byPkg.getValue("com.example.explicit").vpnPolicy)
     }
 }

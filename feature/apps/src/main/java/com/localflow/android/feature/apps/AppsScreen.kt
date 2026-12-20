@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,20 +66,35 @@ import com.localflow.android.designsystem.LfTextField
 import com.localflow.android.designsystem.StatusBadge
 import com.localflow.android.designsystem.packageStateColor
 import com.localflow.android.designsystem.R
-import com.localflow.android.model.AppPolicy
+import com.localflow.android.model.AppPolicyEvaluation
+import com.localflow.android.model.AppPolicyEvaluator
+import com.localflow.android.model.AppPolicySelection
 import com.localflow.android.model.AppRule
 import com.localflow.android.model.AppRuleView
 import com.localflow.android.model.InstalledApp
+import com.localflow.android.model.NetworkPolicy
+import com.localflow.android.model.NetworkSnapshot
 import com.localflow.android.model.PackageState
+import com.localflow.android.model.PolicyConflictSeverity
+import com.localflow.android.model.PolicyEvaluationContext
+import com.localflow.android.model.PolicyExecutionResult
+import com.localflow.android.model.VpnPolicyPlan
+import com.localflow.android.model.VpnRuntimeSnapshot
 import com.localflow.android.model.RuleStatus
+import com.localflow.android.model.VpnObservation
+import com.localflow.android.model.VpnPolicy
 import kotlinx.coroutines.launch
 
 @Composable
-fun AppsScreen(viewModel: AppsViewModel = hiltViewModel()) {
+fun AppsScreen(
+    viewModel: AppsViewModel = hiltViewModel(),
+    onOpenDetails: (String) -> Unit = {},
+) {
     val view by viewModel.view.collectAsStateWithLifecycle()
     val icons by viewModel.icons.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     LfMessageEffect(message, viewModel::consumeMessage)
+    val context = LocalContext.current
 
     var tab by rememberSaveable { mutableStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -110,9 +126,11 @@ fun AppsScreen(viewModel: AppsViewModel = hiltViewModel()) {
             "REVIEW" -> rule.enabled && ruleView.evaluation.packageState == PackageState.CHANGED
             "MISSING" -> rule.enabled && ruleView.evaluation.packageState == PackageState.MISSING
             "DISABLED" -> !rule.enabled
-            "THROUGH_VPN" -> rule.policy == AppPolicy.THROUGH_VPN
-            "WI_FI_ONLY" -> rule.policy == AppPolicy.WI_FI_ONLY
-            "DEFAULT" -> rule.policy == AppPolicy.DEFAULT
+            "WIFI_ONLY" -> rule.networkPolicy == NetworkPolicy.WIFI_ONLY
+            "MOBILE_DATA" -> rule.networkPolicy == NetworkPolicy.MOBILE_DATA_ONLY
+            "THROUGH_VPN" -> rule.vpnPolicy == VpnPolicy.THROUGH_VPN
+            "BYPASS_VPN" -> rule.vpnPolicy == VpnPolicy.BYPASS_VPN
+            "VPN_DEFAULT" -> rule.vpnPolicy == VpnPolicy.DEFAULT
             else -> true
         }
         matchesQuery && matchesFilter
@@ -147,7 +165,7 @@ fun AppsScreen(viewModel: AppsViewModel = hiltViewModel()) {
                 },
             )
             LfBanner(
-                text = "Android package visibility limits discovery to launcher-visible applications; LocalFlow does not request QUERY_ALL_PACKAGES. Saved policies are preferences in Monitor Mode and do not force an app outside a third-party VPN.",
+                text = "Android package visibility limits discovery to launcher-visible applications; LocalFlow does not request QUERY_ALL_PACKAGES. Saved policies are enforced through LocalFlow's own WireGuard interface only when LocalFlow VPN Mode is selected and connected. Monitor Mode keeps them as configuration, and LocalFlow cannot change a third-party VPN.",
                 kind = LfBannerKind.INFO,
                 title = "Visibility and enforcement limits",
             )
@@ -232,15 +250,17 @@ fun AppsScreen(viewModel: AppsViewModel = hiltViewModel()) {
                     LfFilterChip("Needs review · ${view.appSummary.needsReview}", policyFilter == "REVIEW", { policyFilter = "REVIEW" })
                     LfFilterChip("Missing · ${view.appSummary.missing}", policyFilter == "MISSING", { policyFilter = "MISSING" })
                     LfFilterChip("Disabled · ${view.appSummary.disabled}", policyFilter == "DISABLED", { policyFilter = "DISABLED" })
-                    LfFilterChip("THROUGH VPN · ${view.appSummary.throughVpn}", policyFilter == "THROUGH_VPN", { policyFilter = "THROUGH_VPN" })
-                    LfFilterChip("WI-FI ONLY · ${view.appSummary.wifiOnly}", policyFilter == "WI_FI_ONLY", { policyFilter = "WI_FI_ONLY" })
-                    LfFilterChip("DEFAULT · ${view.appSummary.defaultPolicy}", policyFilter == "DEFAULT", { policyFilter = "DEFAULT" })
+                    LfFilterChip("Wi-Fi · ${view.appSummary.wifiOnly}", policyFilter == "WIFI_ONLY", { policyFilter = "WIFI_ONLY" })
+                    LfFilterChip("Mobile data · ${view.appSummary.mobileDataOnly}", policyFilter == "MOBILE_DATA", { policyFilter = "MOBILE_DATA" })
+                    LfFilterChip("Through VPN · ${view.appSummary.throughVpn}", policyFilter == "THROUGH_VPN", { policyFilter = "THROUGH_VPN" })
+                    LfFilterChip("Bypass VPN · ${view.appSummary.bypassVpn}", policyFilter == "BYPASS_VPN", { policyFilter = "BYPASS_VPN" })
+                    LfFilterChip("VPN default · ${view.appSummary.defaultVpn}", policyFilter == "VPN_DEFAULT", { policyFilter = "VPN_DEFAULT" })
                 }
                 if (view.appRuleViews.isEmpty()) {
                     LfCard(modifier = Modifier.fillMaxWidth()) {
                         LfEmptyState(
                             title = "No app policies saved",
-                            message = "Select an installed app and assign THROUGH VPN, WI-FI ONLY (BYPASS VPN), or DEFAULT. Policies are stored locally with the app version baseline.",
+                            message = "Select an installed app and choose a Network Connection (System Default, Wi-Fi Only, Mobile Data Only) and an independent VPN Routing option (Through VPN, Bypass VPN, Default VPN Policy). Policies are stored locally with the app version baseline.",
                             actionLabel = "Browse installed apps",
                             onAction = {
                                 tab = 0
@@ -282,12 +302,13 @@ fun AppsScreen(viewModel: AppsViewModel = hiltViewModel()) {
                                 }
                             },
                             onDelete = { deleteRuleId = ruleView.rule.id },
+                            onDetails = { onOpenDetails(ruleView.rule.id) },
                         )
                     }
                 }
             }
             Text(
-                text = "Policy labels use the exact product terminology: THROUGH VPN, WI-FI ONLY (BYPASS VPN), DEFAULT. Monitor Mode status stays CONFIGURED or DISABLED; missing packages are BLOCKED_OR_FAILED.",
+                text = "Network and VPN routing are stored independently. In Monitor Mode status stays CONFIGURED or DISABLED. With LocalFlow VPN connected, Through/Bypass VPN shows ROUTE_APPLIED because Android enforces the interface app list (system membership, not packet capture). Per-app Wi-Fi-only/mobile-only selection remains unsupported; missing packages are BLOCKED_OR_FAILED.",
                 style = MaterialTheme.typography.bodySmall,
                 color = LfPalette.FaintText,
                 modifier = Modifier.padding(bottom = 10.dp),
@@ -299,14 +320,23 @@ fun AppsScreen(viewModel: AppsViewModel = hiltViewModel()) {
         AppPolicyDialog(
             installed = dialogApp,
             existingRule = dialogRule,
+            network = view.network,
+            vpn = view.vpn,
+            operatingMode = view.operatingMode,
+            packageState = dialogRuleId?.let { id ->
+                view.appRuleViews.firstOrNull { it.rule.id == id }?.evaluation?.packageState
+            } ?: if (dialogApp != null) PackageState.OK else PackageState.MISSING,
+            vpnRuntime = view.vpnRuntime,
+            activePlan = view.vpnPlan,
+            ownPackageName = context.packageName,
             onDismiss = {
                 dialogPackage = null
                 dialogRuleId = null
             },
-            onSave = { packageName, name, policy, description ->
+            onSave = { packageName, name, networkPolicy, vpnPolicy, description ->
                 val existing = dialogRule
                 val targetPackage = packageName.ifBlank { existing?.packageName.orEmpty() }
-                viewModel.savePolicy(existing?.id, targetPackage, name, policy, description)
+                viewModel.savePolicy(existing?.id, targetPackage, name, networkPolicy, vpnPolicy, description)
             },
             onSaved = {
                 val wasNew = dialogRule == null
@@ -409,15 +439,15 @@ private fun InstalledAppCard(
                     Spacer(Modifier.width(6.dp))
                     if (managedRule != null) {
                         LfBadge(
-                            text = managedRule.policy.shortBadge,
-                            color = policyColor(managedRule.policy),
+                            text = compactPolicyBadge(managedRule),
+                            color = vpnPolicyColor(managedRule.vpnPolicy),
                         )
                         if (status != null) {
                             Spacer(Modifier.width(4.dp))
                             StatusBadge(status)
                         }
                     } else {
-                        LfBadge("DEFAULT", LfPalette.MutedText)
+                        LfBadge("NO POLICY", LfPalette.MutedText)
                     }
                 }
             }
@@ -438,6 +468,7 @@ private fun AppPolicyCard(
     onEdit: () -> Unit,
     onApprove: () -> Unit,
     onDelete: () -> Unit,
+    onDetails: () -> Unit,
 ) {
     val rule = ruleView.rule
     val evaluation = ruleView.evaluation
@@ -467,7 +498,9 @@ private fun AppPolicyCard(
                 )
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    LfBadge(rule.policy.shortBadge, policyColor(rule.policy))
+                    LfBadge(rule.networkPolicy.badge, networkPolicyColor(rule.networkPolicy))
+                    Spacer(Modifier.width(5.dp))
+                    LfBadge(rule.vpnPolicy.badge, vpnPolicyColor(rule.vpnPolicy))
                     Spacer(Modifier.width(5.dp))
                     if (rule.enabled) {
                         LfBadge(evaluation.packageState.label, packageStateColor(evaluation.packageState))
@@ -494,8 +527,13 @@ private fun AppPolicyCard(
             )
         }
         Spacer(Modifier.height(8.dp))
-        LfInfoRow("Policy", rule.policy.displayName)
-        LfInfoRow("Enforcement", evaluation.enforcementLabel, valueColor = LfPalette.Warning)
+        LfInfoRow("Network connection", rule.networkPolicy.displayName)
+        LfInfoRow("VPN routing", rule.vpnPolicy.displayName)
+        LfInfoRow(
+            "Execution",
+            "${evaluation.combination.result.label} · ${evaluation.enforcementLabel}",
+            valueColor = executionColor(evaluation.combination.result),
+        )
         val baseline = rule.baseline
         LfInfoRow(
             "Approved baseline",
@@ -533,35 +571,94 @@ private fun AppPolicyCard(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             LfSecondaryButton(text = "Edit policy", onClick = onEdit)
+            Spacer(Modifier.width(6.dp))
+            LfSecondaryButton(text = "Details", onClick = onDetails)
             Spacer(Modifier.weight(1f))
             LfTextButton(text = "Delete", onClick = onDelete, color = LfPalette.Danger)
         }
     }
 }
 
-private fun policyColor(policy: AppPolicy): androidx.compose.ui.graphics.Color = when (policy) {
-    AppPolicy.THROUGH_VPN -> LfPalette.PrimaryBlue
-    AppPolicy.WI_FI_ONLY -> LfPalette.Cyan
-    AppPolicy.DEFAULT -> LfPalette.MutedText
+private fun compactPolicyBadge(rule: AppRule): String =
+    "${rule.networkPolicy.badge} · ${rule.vpnPolicy.badge}"
+
+internal fun networkPolicyColor(policy: NetworkPolicy): androidx.compose.ui.graphics.Color = when (policy) {
+    NetworkPolicy.SYSTEM_DEFAULT -> LfPalette.MutedText
+    NetworkPolicy.WIFI_ONLY -> LfPalette.Cyan
+    NetworkPolicy.MOBILE_DATA_ONLY -> LfPalette.Purple
+}
+
+internal fun vpnPolicyColor(policy: VpnPolicy): androidx.compose.ui.graphics.Color = when (policy) {
+    VpnPolicy.THROUGH_VPN -> LfPalette.PrimaryBlue
+    VpnPolicy.BYPASS_VPN -> LfPalette.Cyan
+    VpnPolicy.DEFAULT -> LfPalette.MutedText
+}
+
+internal fun executionColor(result: PolicyExecutionResult): androidx.compose.ui.graphics.Color = when (result) {
+    PolicyExecutionResult.ENFORCED -> LfPalette.Success
+    PolicyExecutionResult.PARTIALLY_SUPPORTED -> LfPalette.Warning
+    PolicyExecutionResult.CONFIGURED_ONLY -> LfPalette.MutedText
+    PolicyExecutionResult.BLOCKED -> LfPalette.Danger
+    PolicyExecutionResult.UNSUPPORTED -> LfPalette.Warning
+    PolicyExecutionResult.VERIFICATION_REQUIRED -> LfPalette.Cyan
 }
 
 @Composable
 private fun AppPolicyDialog(
     installed: InstalledApp?,
     existingRule: AppRule?,
+    network: NetworkSnapshot,
+    vpn: VpnObservation,
+    operatingMode: com.localflow.android.model.OperatingMode,
+    packageState: PackageState,
+    vpnRuntime: VpnRuntimeSnapshot,
+    activePlan: VpnPolicyPlan?,
+    ownPackageName: String,
     onDismiss: () -> Unit,
-    onSave: suspend (String, String?, AppPolicy, String) -> EngineResult<AppRule>,
+    onSave: suspend (String, String?, NetworkPolicy, VpnPolicy, String) -> EngineResult<AppRule>,
     onSaved: () -> Unit,
 ) {
     var name by remember(existingRule?.id, installed?.packageName) {
         mutableStateOf(existingRule?.name ?: installed?.label.orEmpty())
     }
-    var policy by remember(existingRule?.id) { mutableStateOf(existingRule?.policy ?: AppPolicy.DEFAULT) }
+    var networkPolicy by remember(existingRule?.id) {
+        mutableStateOf(existingRule?.networkPolicy ?: NetworkPolicy.SYSTEM_DEFAULT)
+    }
+    var vpnPolicy by remember(existingRule?.id) {
+        mutableStateOf(existingRule?.vpnPolicy ?: VpnPolicy.DEFAULT)
+    }
     var description by remember(existingRule?.id) { mutableStateOf(existingRule?.description.orEmpty()) }
     var formError by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val packageName = existingRule?.packageName ?: installed?.packageName.orEmpty()
+    val evaluation = AppPolicyEvaluator.evaluate(
+        selection = AppPolicySelection(networkPolicy, vpnPolicy),
+        enabled = existingRule?.enabled ?: true,
+        context = PolicyEvaluationContext(
+            operatingMode = operatingMode,
+            localFlowVpnAvailable = vpnRuntime.engineAvailable,
+            localFlowOwnsActiveVpn = vpn.owner == com.localflow.android.model.VpnOwnerCategory.LOCALFLOW ||
+                vpnRuntime.ownsActiveVpn,
+            wifiAvailable = if (network.isObserved) {
+                network.nonVpnNetworks.any { it.transports.contains(com.localflow.android.model.NetworkTransport.WIFI) }
+            } else {
+                null
+            },
+            cellularAvailable = if (network.isObserved) {
+                network.nonVpnNetworks.any { it.transports.contains(com.localflow.android.model.NetworkTransport.CELLULAR) }
+            } else {
+                null
+            },
+            vpn = vpn,
+            packageState = packageState,
+            ownPackageName = ownPackageName,
+            vpnRuntime = vpnRuntime,
+            activePlan = activePlan,
+            lockdownEnabled = vpnRuntime.lockdownEnabled,
+        ),
+        packageName = packageName.takeIf { it.isNotBlank() },
+    )
 
     LfDialog(
         title = if (existingRule == null) "Set app policy" else "Edit app policy",
@@ -574,7 +671,7 @@ private fun AppPolicyDialog(
                 saving = true
                 formError = null
                 scope.launch {
-                    val result = onSave(packageName, name.ifBlank { null }, policy, description)
+                    val result = onSave(packageName, name.ifBlank { null }, networkPolicy, vpnPolicy, description)
                     saving = false
                     when (result) {
                         is EngineResult.Success -> onSaved()
@@ -611,20 +708,43 @@ private fun AppPolicyDialog(
                 LfBanner(text = formError.orEmpty(), kind = LfBannerKind.DANGER)
             }
             Spacer(Modifier.height(10.dp))
-            Text("Policy", style = MaterialTheme.typography.labelMedium, color = LfPalette.MutedText)
+            PolicySectionHeader(
+                title = "Network Connection",
+                caption = "Which underlying network the application should use.",
+            )
             Spacer(Modifier.height(5.dp))
-            AppPolicy.entries.forEach { option ->
+            NetworkPolicy.entries.forEach { option ->
                 LfSelectableRow(
                     title = option.displayName,
                     subtitle = option.explanation,
-                    selected = policy == option,
-                    onClick = { policy = option },
+                    selected = networkPolicy == option,
+                    onClick = { networkPolicy = option },
                     modifier = Modifier.padding(bottom = 6.dp),
                     trailing = {
-                        LfBadge(option.shortBadge, policyColor(option))
+                        LfBadge(option.badge, networkPolicyColor(option))
                     },
                 )
             }
+            Spacer(Modifier.height(10.dp))
+            PolicySectionHeader(
+                title = "VPN Routing",
+                caption = "Include, exclude, or follow the VPN. This is independent of the network choice.",
+            )
+            Spacer(Modifier.height(5.dp))
+            VpnPolicy.entries.forEach { option ->
+                LfSelectableRow(
+                    title = option.displayName,
+                    subtitle = option.explanation,
+                    selected = vpnPolicy == option,
+                    onClick = { vpnPolicy = option },
+                    modifier = Modifier.padding(bottom = 6.dp),
+                    trailing = {
+                        LfBadge(option.badge, vpnPolicyColor(option))
+                    },
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            PolicyCombinationSummary(evaluation)
             Spacer(Modifier.height(4.dp))
             LfTextField(
                 value = name,
@@ -644,7 +764,7 @@ private fun AppPolicyDialog(
             )
             Spacer(Modifier.height(8.dp))
             LfBanner(
-                text = "This saves a local preference and package baseline. Monitor Mode does not enforce app routing or bypass a third-party VPN.",
+                text = "Both selections are saved independently with the package baseline. Monitor Mode does not enforce app routing or bypass a third-party VPN. LocalFlow VPN Mode enforces the VPN include/exclude decision in its own WireGuard interface plan when connected; per-app Wi-Fi-only/mobile-only transport selection remains unsupported and is saved only.",
                 kind = LfBannerKind.INFO,
             )
         },
@@ -700,10 +820,58 @@ private fun DeletePolicyDialog(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                text = "The saved policy (${rule.policy.displayName}) and its approved baseline will be removed. The application remains installed.",
+                text = "The saved policy (${rule.selection.summaryLabel}) and its approved baseline will be removed. The application remains installed.",
                 style = MaterialTheme.typography.bodySmall,
                 color = LfPalette.MutedText,
             )
         },
     )
+}
+
+@Composable
+private fun PolicySectionHeader(title: String, caption: String) {
+    Column {
+        Text(title, style = MaterialTheme.typography.titleSmall, color = LfPalette.MainText)
+        Spacer(Modifier.height(2.dp))
+        Text(caption, style = MaterialTheme.typography.bodySmall, color = LfPalette.FaintText)
+    }
+}
+
+/** Honest explanation of the selected combination: enforced, partial, saved only, or unsupported. */
+@Composable
+private fun PolicyCombinationSummary(evaluation: AppPolicyEvaluation) {
+    val color = executionColor(evaluation.result)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(LfPalette.SurfaceAlt)
+            .padding(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            LfBadge(evaluation.result.badge, color)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = evaluation.result.label,
+                style = MaterialTheme.typography.labelLarge,
+                color = color,
+            )
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            text = evaluation.reason,
+            style = MaterialTheme.typography.bodySmall,
+            color = LfPalette.MutedText,
+        )
+        evaluation.conflicts
+            .filter { it.severity == PolicyConflictSeverity.WARNING }
+            .forEach { conflict ->
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "• ${conflict.message}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LfPalette.Warning,
+                )
+            }
+    }
 }

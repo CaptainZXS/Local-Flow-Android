@@ -1,5 +1,34 @@
 # LocalFlow Android — Development Guide and Technical Blueprint
 
+> **Implementation addendum (2026-12-20):** The Android project now exists in this repository
+> and the blueprint below has been implemented through the documented networking/VPN phases.
+> Where this blueprint describes a proposal or "planned" capability, the current verified status
+> is recorded in [`README.md`](./README.md), [`docs/REQUIREMENTS_CHECKLIST.md`](./docs/REQUIREMENTS_CHECKLIST.md),
+> [`docs/VPN_ARCHITECTURE.md`](./docs/VPN_ARCHITECTURE.md), [`DEVELOPMENT_LOG.md`](./DEVELOPMENT_LOG.md),
+> and ADRs 0001–0010. Key deltas from the original proposal:
+> - **Monitor Mode** remains the default and never starts a VPN service.
+> - **LocalFlow VPN Mode** is implemented using the official Apache-2.0 WireGuard Android tunnel
+>   library (`com.wireguard.android:tunnel:1.0.20260102`, `GoBackend`), with user-supplied
+>   WireGuard profiles encrypted at rest via Android Keystore AES-GCM and explicit user
+>   confirmation plus the `VpnService.prepare()` system consent dialog. Connecting replaces any
+>   existing VPN; LocalFlow never silently stops another VPN. The library owns
+>   `GoBackend$VpnService` (`BIND_VPN_SERVICE`, `exported=false`); no new manifest permission was
+>   added and the library's service is not a foreground service (no LocalFlow foreground
+>   notification/keep-alive is claimed).
+> - **Per-app VPN inclusion/exclusion** (`THROUGH_VPN` / `BYPASS_VPN`) is enforced by Android's
+>   single allowed-or-disallowed interface list for LocalFlow's own tunnel. `ENFORCED` means
+>   interface-plan membership, never per-app packet capture.
+> - **Per-app Wi-Fi/cellular transport selection** remains NOT SUPPORTED; the network dimension
+>   stays independent and yields `PARTIALLY_SUPPORTED` when combined with enforced VPN routing.
+> - **IP-rule destination exclusions** inside LocalFlow VPN remain NOT SUPPORTED because
+>   `GoBackend` exposes no `excludeRoute()` hook.
+> - **Always-on/lockdown flags** are readable from the running backend while LocalFlow's own
+>   VPN service is active and are nullable/unobservable otherwise.
+> - Real-device install/launch/Logcat/packet verification is **BLOCKED** in this environment
+>   (no `adb`, device, or emulator); JVM tests, lint, and Debug APK build are recorded in
+>   `DEVELOPMENT_LOG.md`.
+>
+
 > **Status of this document:** Technical blueprint and handover specification for a **new** LocalFlow Android application. As of 2026-12-18 there is **no Android source code, Gradle project, or APK** in `D:\Project\LocalFlow`; everything described for Android is **planned** unless explicitly labeled as an Android platform fact. The existing product is the Windows Go/Fyne application documented in [`BACKEND_AND_NETWORKING.md`](./BACKEND_AND_NETWORKING.md) (referred to below as the *Windows reference*).
 
 | Item | Proposed / required value |

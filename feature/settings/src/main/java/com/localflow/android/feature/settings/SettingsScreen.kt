@@ -1,5 +1,7 @@
 package com.localflow.android.feature.settings
 
+import android.app.Activity
+import android.net.VpnService
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -27,8 +29,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -38,6 +42,7 @@ import com.localflow.android.designsystem.LfBadge
 import com.localflow.android.designsystem.LfBanner
 import com.localflow.android.designsystem.LfBannerKind
 import com.localflow.android.designsystem.LfCard
+import com.localflow.android.designsystem.LfDangerButton
 import com.localflow.android.designsystem.LfDialog
 import com.localflow.android.designsystem.LfDivider
 import com.localflow.android.designsystem.LfEmptyState
@@ -55,6 +60,7 @@ import com.localflow.android.designsystem.LfSelectOption
 import com.localflow.android.designsystem.LfSelectableRow
 import com.localflow.android.designsystem.LfSwitch
 import com.localflow.android.designsystem.LfTextButton
+import com.localflow.android.designsystem.LfTextField
 import com.localflow.android.designsystem.R
 import com.localflow.android.model.EngineView
 import com.localflow.android.model.ImportSummary
@@ -64,6 +70,8 @@ import com.localflow.android.model.OperatingMode
 import com.localflow.android.model.Settings
 import com.localflow.android.model.TunnelScope
 import com.localflow.android.model.UiMessageKind
+import com.localflow.android.model.VpnRuntimeSnapshot
+import com.localflow.android.model.VpnSessionState
 import kotlinx.coroutines.launch
 
 @Composable
@@ -85,6 +93,68 @@ fun SettingsScreen(
     var importSummary by remember { mutableStateOf<ImportSummary?>(null) }
     var clearLogsOpen by rememberSaveable { mutableStateOf(false) }
     var resetSetupOpen by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    var vpnConfirmOpen by rememberSaveable { mutableStateOf(false) }
+    var vpnPasteOpen by rememberSaveable { mutableStateOf(false) }
+    var vpnPasteText by rememberSaveable { mutableStateOf("") }
+    var vpnRemoveOpen by rememberSaveable { mutableStateOf(false) }
+
+    fun connectAfterConsent() {
+        scope.launch {
+            busyAction = "vpn-connect"
+            try {
+                viewModel.connectVpn()
+            } finally {
+                busyAction = null
+            }
+        }
+    }
+
+    val vpnConsentLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            connectAfterConsent()
+        } else {
+            viewModel.notify(
+                "VPN consent was denied or cancelled. LocalFlow VPN was not started.",
+                UiMessageKind.INFO,
+            )
+        }
+    }
+
+    val profileImportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                busyAction = "vpn-profile"
+                try {
+                    viewModel.importVpnProfile(uri)
+                } finally {
+                    busyAction = null
+                }
+            }
+        }
+    }
+
+    fun requestVpnConnect() {
+        val consentIntent = try {
+            VpnService.prepare(context)
+        } catch (e: Exception) {
+            viewModel.notify("Android VPN consent is unavailable on this device.", UiMessageKind.ERROR)
+            return
+        }
+        if (consentIntent == null) {
+            connectAfterConsent()
+        } else {
+            try {
+                vpnConsentLauncher.launch(consentIntent)
+            } catch (e: Exception) {
+                viewModel.notify("Android VPN consent dialog could not be opened.", UiMessageKind.ERROR)
+            }
+        }
+    }
 
     val exportConfigLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
@@ -157,10 +227,35 @@ fun SettingsScreen(
         ) {
             LfScreenHeader(
                 title = "Settings",
-                subtitle = "Local behavior, bundles, and logs · v$appVersion · Monitor Mode build",
+                subtitle = "Local behavior, WireGuard VPN profile, bundles, and logs · v$appVersion",
             )
 
-            OperatingModeCard(settings = settings, onSelectMode = viewModel::selectOperatingMode)
+            OperatingModeCard(
+                view = view,
+                onSelectMode = viewModel::selectOperatingMode,
+            )
+            VpnConnectionCard(
+                view = view,
+                busyAction = busyAction,
+                onImportProfile = {
+                    if (busyAction == null) profileImportLauncher.launch(arrayOf("*/*"))
+                },
+                onPasteProfile = { if (busyAction == null) vpnPasteOpen = true },
+                onRemoveProfile = { if (busyAction == null) vpnRemoveOpen = true },
+                onRequestConnect = { if (busyAction == null) vpnConfirmOpen = true },
+                onDisconnect = {
+                    if (busyAction == null) {
+                        scope.launch {
+                            busyAction = "vpn-disconnect"
+                            try {
+                                viewModel.disconnectVpn()
+                            } finally {
+                                busyAction = null
+                            }
+                        }
+                    }
+                },
+            )
             SetupAssistantCard(
                 view = view,
                 onOpenSetup = onOpenSetup,
@@ -209,7 +304,117 @@ fun SettingsScreen(
             },
             content = {
                 Text(
-                    text = "LocalFlow validates and decodes the whole file before replacing anything. Invalid entries are skipped and reported, Windows executable app rules are skipped with a count, and any operating mode is normalized to Monitor Mode. Runtime status, logs, and diagnostic history are never part of a bundle.",
+                    text = "LocalFlow validates and decodes the whole file before replacing anything. Invalid entries are skipped and reported, Windows executable app rules are skipped with a count, and any operating mode is normalized to Monitor Mode. Runtime status, logs, diagnostic history, and the encrypted WireGuard profile are never part of a bundle.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LfPalette.MutedText,
+                )
+            },
+        )
+    }
+
+    if (vpnConfirmOpen) {
+        val runtime = view.vpnRuntime
+        val plan = view.vpnPlan
+        LfDialog(
+            title = "Connect LocalFlow VPN?",
+            subtitle = "Android will ask for VPN consent before LocalFlow establishes its interface.",
+            onDismiss = { vpnConfirmOpen = false },
+            confirmLabel = "Continue",
+            onConfirm = {
+                vpnConfirmOpen = false
+                requestVpnConnect()
+            },
+            content = {
+                Text(
+                    text = "LocalFlow will establish its own WireGuard-backed VPN interface using the saved profile. " +
+                        "Android permits only one active VPN per user profile, so continuing replaces any currently active VPN after the system consent dialog.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LfPalette.MutedText,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = if (plan != null) {
+                        "Interface plan: ${plan.scopeKind.label} · ${plan.explicitPackages.size} package(s) · ${plan.tunnelScope.displayName}. " +
+                            "Android enforces this allowed/disallowed application list for LocalFlow's tunnel."
+                    } else {
+                        "No compiled interface plan is available."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LfPalette.MutedText,
+                )
+                Spacer(Modifier.height(8.dp))
+                LfBanner(
+                    text = "LocalFlow never silently stops another VPN. Per-app Wi-Fi/cellular transport pinning and per-destination route exclusion remain unsupported, and LocalFlow does not verify another app's packets.",
+                    kind = LfBannerKind.WARNING,
+                )
+                if (runtime.profile == null) {
+                    Spacer(Modifier.height(6.dp))
+                    LfBanner(text = "No WireGuard profile is saved. Import one before connecting.", kind = LfBannerKind.WARNING)
+                }
+            },
+        )
+    }
+
+    if (vpnPasteOpen) {
+        LfDialog(
+            title = "Paste WireGuard profile",
+            subtitle = "Stored encrypted with Android Keystore; never logged or exported.",
+            onDismiss = { if (busyAction == null) vpnPasteOpen = false },
+            confirmLabel = if (busyAction == "vpn-profile") "Validating…" else "Validate & save",
+            confirmEnabled = vpnPasteText.isNotBlank() && busyAction == null,
+            onConfirm = {
+                if (busyAction == null) {
+                    scope.launch {
+                        busyAction = "vpn-profile"
+                        try {
+                            val result = viewModel.saveVpnProfileText(vpnPasteText)
+                            if (result is EngineResult.Success) {
+                                vpnPasteOpen = false
+                                vpnPasteText = ""
+                            }
+                        } finally {
+                            busyAction = null
+                        }
+                    }
+                }
+            },
+            content = {
+                LfTextField(
+                    value = vpnPasteText,
+                    onValueChange = { if (it.length <= 70_000) vpnPasteText = it },
+                    label = "WireGuard configuration (hidden)",
+                    placeholder = "[Interface]\nPrivateKey = …\nAddress = …\nDNS = …\n\n[Peer]\nPublicKey = …\nEndpoint = host:port\nAllowedIPs = 0.0.0.0/0",
+                    singleLine = false,
+                    minLines = 6,
+                    enabled = busyAction == null,
+                    visualTransformation = PasswordVisualTransformation(),
+                    supportingText = "LocalFlow requires one peer, AllowedIPs = 0.0.0.0/0, at least one DNS server, and no Included/ExcludedApplications.",
+                )
+            },
+        )
+    }
+
+    if (vpnRemoveOpen) {
+        LfDialog(
+            title = "Remove WireGuard profile?",
+            subtitle = "LocalFlow deletes the encrypted profile from this device.",
+            onDismiss = { vpnRemoveOpen = false },
+            confirmLabel = "Remove profile",
+            destructive = true,
+            onConfirm = {
+                vpnRemoveOpen = false
+                scope.launch {
+                    busyAction = "vpn-profile"
+                    try {
+                        viewModel.clearVpnProfile()
+                    } finally {
+                        busyAction = null
+                    }
+                }
+            },
+            content = {
+                Text(
+                    text = "The saved WireGuard configuration is removed from LocalFlow. The VPN does not start automatically and saved app policies remain.",
                     style = MaterialTheme.typography.bodySmall,
                     color = LfPalette.MutedText,
                 )
@@ -305,13 +510,20 @@ private fun SetupAssistantCard(
 }
 
 @Composable
-private fun OperatingModeCard(settings: Settings, onSelectMode: (OperatingMode) -> Unit) {
+private fun OperatingModeCard(view: EngineView, onSelectMode: (OperatingMode) -> Unit) {
+    val settings = view.settings
+    val runtime = view.vpnRuntime
+    val vpnModeSelected = settings.operatingMode == OperatingMode.LOCALFLOW_VPN
+    val profileConfigured = runtime.profile != null
     LfCard(modifier = Modifier.fillMaxWidth()) {
         LfSectionHeader(
             title = "Operating mode",
-            subtitle = "Only Monitor Mode is available in this build",
+            subtitle = "Monitor Mode is the safe default; LocalFlow VPN Mode requires a saved WireGuard profile and explicit VPN consent",
             trailing = {
-                LfBadge("MONITOR MODE", LfPalette.Cyan)
+                LfBadge(
+                    if (vpnModeSelected) "LOCALFLOW VPN MODE" else "MONITOR MODE",
+                    if (vpnModeSelected) LfPalette.Purple else LfPalette.Cyan,
+                )
             },
         )
         Spacer(Modifier.height(8.dp))
@@ -320,20 +532,289 @@ private fun OperatingModeCard(settings: Settings, onSelectMode: (OperatingMode) 
             subtitle = "Observes network state through ConnectivityManager, stores IP rules and app policies as configuration, and runs real bound-socket TCP diagnostics. No VpnService is started and no VPN consent is requested.",
             selected = settings.operatingMode == OperatingMode.MONITOR,
             onClick = { onSelectMode(OperatingMode.MONITOR) },
-            trailing = { LfBadge("ACTIVE", LfPalette.Success) },
+            trailing = { if (settings.operatingMode == OperatingMode.MONITOR) LfBadge("ACTIVE", LfPalette.Success) },
         )
         Spacer(Modifier.height(6.dp))
         LfSelectableRow(
             title = "LocalFlow VPN Mode",
-            subtitle = "Not available in this build. It requires a reviewed upstream tunnel engine, and starting LocalFlow's VpnService would replace an existing VPN connection.",
-            selected = false,
-            onClick = { onSelectMode(OperatingMode.LOCALFLOW_VPN) },
-            trailing = { LfBadge("NOT AVAILABLE", LfPalette.FaintText) },
+            subtitle = if (profileConfigured) {
+                "Uses LocalFlow's own VpnService with the official WireGuard tunnel engine and the saved profile. Selecting this mode does not connect it; press Connect LocalFlow VPN and approve Android's consent dialog."
+            } else {
+                "Import and save a WireGuard profile below before selecting this mode. LocalFlow uses the official WireGuard tunnel engine and never creates a drop-only TUN interface."
+            },
+            selected = vpnModeSelected,
+            enabled = profileConfigured,
+            onClick = { if (profileConfigured) onSelectMode(OperatingMode.LOCALFLOW_VPN) },
+            trailing = {
+                when {
+                    vpnModeSelected -> LfBadge("ACTIVE", LfPalette.Success)
+                    profileConfigured -> LfBadge("AVAILABLE", LfPalette.PrimaryBlue)
+                    else -> LfBadge("PROFILE REQUIRED", LfPalette.FaintText)
+                }
+            },
         )
         Spacer(Modifier.height(8.dp))
         LfBanner(
-            text = "LocalFlow does not create a drop-only TUN interface, request VPN consent, use root/su/iptables, or claim route enforcement. Saved rules and policies remain CONFIGURED, PLANNED, or DISABLED.",
-            kind = LfBannerKind.WARNING,
+            text = "Monitor Mode never starts a VPN service. LocalFlow VPN Mode is backed by the WireGuard tunnel engine and only starts after you press Connect and approve Android's VPN consent dialog; connecting replaces any active VPN. Per-app Wi-Fi/cellular pinning remains unsupported and is reported as such.",
+            kind = LfBannerKind.INFO,
+        )
+    }
+}
+
+@Composable
+private fun VpnConnectionCard(
+    view: EngineView,
+    busyAction: String?,
+    onImportProfile: () -> Unit,
+    onPasteProfile: () -> Unit,
+    onRemoveProfile: () -> Unit,
+    onRequestConnect: () -> Unit,
+    onDisconnect: () -> Unit,
+) {
+    val runtime: VpnRuntimeSnapshot = view.vpnRuntime
+    val plan = view.vpnPlan
+    val profile = runtime.profile
+    val active = runtime.session.isActive
+    val vpnModeSelected = view.operatingMode == OperatingMode.LOCALFLOW_VPN
+    val sessionColor = when (runtime.session) {
+        VpnSessionState.ESTABLISHED -> LfPalette.Success
+        VpnSessionState.CONNECTING, VpnSessionState.REBUILDING -> LfPalette.Cyan
+        VpnSessionState.BLOCKED_OR_FAILED -> LfPalette.Danger
+        VpnSessionState.DISCONNECTED -> LfPalette.MutedText
+    }
+    val sessionTag = when (runtime.session) {
+        VpnSessionState.ESTABLISHED -> "ESTABLISHED"
+        VpnSessionState.CONNECTING -> "CONNECTING"
+        VpnSessionState.REBUILDING -> "REBUILDING"
+        VpnSessionState.BLOCKED_OR_FAILED -> "BLOCKED / FAILED"
+        VpnSessionState.DISCONNECTED -> if (profile != null) "DISCONNECTED" else "NOT CONFIGURED"
+    }
+    val profileBusy = busyAction == "vpn-profile"
+
+    LfCard(modifier = Modifier.fillMaxWidth()) {
+        LfSectionHeader(
+            title = "LocalFlow VPN · WireGuard",
+            subtitle = "Official WireGuard tunnel engine · profile encrypted with Android Keystore · live state never persisted",
+            trailing = { LfBadge(sessionTag, sessionColor) },
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = "WireGuard profile",
+            style = MaterialTheme.typography.titleSmall,
+            color = LfPalette.MainText,
+        )
+        Spacer(Modifier.height(4.dp))
+        if (profile == null) {
+            if (runtime.lastError != null) {
+                LfBanner(text = runtime.lastError.orEmpty(), kind = LfBannerKind.WARNING)
+                Spacer(Modifier.height(6.dp))
+            }
+            Text(
+                text = "No WireGuard profile is saved. Import a standard WireGuard .conf file or paste its text. LocalFlow validates exactly one peer with AllowedIPs = 0.0.0.0/0, at least one DNS server, matching IPv6 address/route, and no application-list keys.",
+                style = MaterialTheme.typography.bodySmall,
+                color = LfPalette.MutedText,
+            )
+        } else {
+            LfInfoRow("Profile", "Saved encrypted at rest (Android Keystore)")
+            LfInfoRow("Endpoint", profile.endpointLabel, monospace = true)
+            LfInfoRow("Tunnel routes", profile.addressFamilyLabel)
+            LfInfoRow("DNS", profile.dnsLabel)
+            LfInfoRow("MTU", profile.mtuLabel)
+            if (profile.importedAtEpochMs > 0L) {
+                LfInfoRow("Imported", TimeFormatter.formatDateTime(profile.importedAtEpochMs))
+            }
+            if (active) {
+                Text(
+                    text = "Disconnect LocalFlow VPN before replacing or removing its profile.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LfPalette.Warning,
+                )
+                Spacer(Modifier.height(4.dp))
+            }
+            if (runtime.lastError != null && !active) {
+                Spacer(Modifier.height(4.dp))
+                LfBanner(text = runtime.lastError.orEmpty(), kind = LfBannerKind.WARNING)
+                Spacer(Modifier.height(4.dp))
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LfPrimaryButton(
+                text = when {
+                    profileBusy -> "Reading profile…"
+                    profile == null -> "Import .conf"
+                    else -> "Replace from file"
+                },
+                onClick = onImportProfile,
+                enabled = busyAction == null && !active,
+            )
+            LfSecondaryButton(
+                text = if (profile == null) "Paste profile" else "Paste replacement",
+                onClick = onPasteProfile,
+                enabled = busyAction == null && !active,
+            )
+            if (profile != null) {
+                LfSecondaryButton(
+                    text = "Remove profile",
+                    onClick = onRemoveProfile,
+                    enabled = busyAction == null && !active,
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "File import uses the system Storage Access Framework picker; no storage permission is requested. The profile is never included in bundles, logs, or diagnostics exports.",
+            style = MaterialTheme.typography.labelSmall,
+            color = LfPalette.FaintText,
+        )
+
+        Spacer(Modifier.height(10.dp))
+        LfDivider()
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = "Live session",
+            style = MaterialTheme.typography.titleSmall,
+            color = LfPalette.MainText,
+        )
+        Spacer(Modifier.height(4.dp))
+        LfInfoRow("Session", runtime.sessionLabel, valueColor = sessionColor)
+        LfInfoRow("WireGuard upstream", runtime.upstreamLabel)
+        LfInfoRow("Tunnel traffic", runtime.trafficLabel)
+        val engineVersion = runtime.wireGuardVersion
+        if (engineVersion != null) {
+            LfInfoRow("wireguard-go", engineVersion, monospace = true)
+        } else {
+            LfInfoRow("WireGuard engine", "Not loaded yet · loads when you connect")
+        }
+        if (active) {
+            LfInfoRow("Always-on service", runtime.alwaysOnLabel)
+            LfInfoRow("Lockdown", runtime.lockdownLabel)
+        }
+        LfInfoRow("Active interface plan", runtime.planLabel)
+        if (active) {
+            LfInfoRow(
+                "Packages in Android interface list",
+                if (runtime.activePlanExplicitPackages.isEmpty()) {
+                    "none"
+                } else {
+                    runtime.activePlanExplicitPackages.joinToString(", ") +
+                        if (runtime.activePlanExplicitPackagesTruncated) " … (truncated)" else ""
+                },
+                monospace = runtime.activePlanExplicitPackages.isNotEmpty(),
+            )
+        }
+        val lastHandshake = runtime.lastHandshakeEpochMs
+        if (lastHandshake != null) {
+            LfInfoRow(
+                "Last WireGuard handshake",
+                TimeFormatter.formatDateTime(lastHandshake),
+            )
+        }
+
+        if (plan != null) {
+            Spacer(Modifier.height(10.dp))
+            LfDivider()
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Current compiled policy plan",
+                style = MaterialTheme.typography.titleSmall,
+                color = LfPalette.MainText,
+            )
+            Spacer(Modifier.height(4.dp))
+            LfInfoRow("Tunnel scope", plan.tunnelScope.displayName)
+            LfInfoRow("Android interface list", "${plan.scopeKind.label} · ${plan.explicitPackages.size} package(s)")
+            if (plan.explicitPackages.isNotEmpty()) {
+                LfInfoRow("Explicit packages", plan.explicitPackages.joinToString(", "), monospace = true)
+            }
+            LfInfoRow(
+                "Plan fingerprint",
+                "${plan.fingerprint.take(12)}… · active ${runtime.activePlanFingerprint?.take(12) ?: "none"}",
+                monospace = true,
+            )
+            plan.fatalReason?.let { fatal ->
+                Spacer(Modifier.height(6.dp))
+                LfBanner(text = fatal, kind = LfBannerKind.WARNING, title = "Plan cannot be established")
+            }
+            if (plan.warnings.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                plan.warnings.take(8).forEach { warning ->
+                    Text(
+                        text = "• $warning",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LfPalette.Warning,
+                    )
+                }
+                if (plan.warnings.size > 8) {
+                    Text(
+                        text = "… and ${plan.warnings.size - 8} more plan warning(s).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = LfPalette.Warning,
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        LfDivider()
+        Spacer(Modifier.height(10.dp))
+        if (!vpnModeSelected) {
+            LfBanner(
+                text = "Select LocalFlow VPN Mode above to enable Connect. LocalFlow VPN is never started while Monitor Mode is selected.",
+                kind = LfBannerKind.INFO,
+                title = "Monitor Mode active",
+            )
+        } else if (active) {
+            LfBanner(
+                text = "Android is enforcing LocalFlow's interface application plan. WireGuard handshake and byte counters are tunnel-engine telemetry; they do not prove which path another application used.",
+                kind = LfBannerKind.INFO,
+                title = "LocalFlow VPN interface active",
+            )
+            Spacer(Modifier.height(8.dp))
+            LfDangerButton(
+                text = if (busyAction == "vpn-disconnect") "Disconnecting…" else "Disconnect LocalFlow VPN",
+                onClick = onDisconnect,
+                enabled = busyAction == null,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        } else {
+            if (runtime.session == VpnSessionState.BLOCKED_OR_FAILED && runtime.lastError != null) {
+                LfBanner(
+                    text = runtime.lastError.orEmpty(),
+                    kind = LfBannerKind.DANGER,
+                    title = "LocalFlow VPN blocked or failed",
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            val canConnect = profile != null && plan?.canEstablish == true && plan.explicitPackages.isNotEmpty()
+            LfPrimaryButton(
+                text = if (busyAction == "vpn-connect" || runtime.session == VpnSessionState.CONNECTING) {
+                    "Connecting…"
+                } else {
+                    "Connect LocalFlow VPN"
+                },
+                onClick = onRequestConnect,
+                enabled = busyAction == null && canConnect,
+                loading = busyAction == "vpn-connect" || runtime.session == VpnSessionState.CONNECTING,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = when {
+                    profile == null -> "Import and save a WireGuard profile before connecting."
+                    plan?.canEstablish != true -> "The current policy plan cannot be established. Review the plan warning above."
+                    else -> "Android will show its VPN consent dialog. Approving it establishes the interface and replaces any active VPN."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = LfPalette.MutedText,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        LfBanner(
+            text = "Enforced by LocalFlow VPN: VPN inclusion/exclusion through Android's one allowed or disallowed application list. Not enforced: per-app Wi-Fi-only or mobile-data-only selection, per-destination route exclusion, lockdown overrides, or another VPN's policy. LocalFlow's own diagnostics test only LocalFlow sockets.",
+            kind = LfBannerKind.INFO,
         )
     }
 }
@@ -448,31 +929,31 @@ private fun BehaviorCard(
         Spacer(Modifier.height(8.dp))
         LfSwitchRow(
             title = "Auto-recovery (compatibility)",
-            subtitle = "Compatibility value from the Windows configuration. Monitor Mode does not install recovery tasks, restart VPN services, or change routes.",
+            subtitle = "Compatibility value from the Windows configuration. LocalFlow does not install recovery tasks, restart VPN services automatically, or change routes.",
             checked = settings.autoRecovery,
             onCheckedChange = { value -> onUpdate { it.copy(autoRecovery = value) } },
         )
         Spacer(Modifier.height(8.dp))
         LfSelectField(
-            label = "Tunnel scope (compatibility)",
-            selectedLabel = "ALL_EXCEPT_WI_FI_ONLY",
+            label = "Tunnel scope",
+            selectedLabel = settings.tunnelScope.displayName,
             options = listOf(
                 LfSelectOption(
                     value = TunnelScope.ALL_EXCEPT_WI_FI_ONLY.name,
-                    label = "ALL_EXCEPT_WI_FI_ONLY",
-                    supporting = "Monitor Mode stores this scope value only; no tunnel or route is configured.",
+                    label = TunnelScope.ALL_EXCEPT_WI_FI_ONLY.displayName,
+                    supporting = TunnelScope.ALL_EXCEPT_WI_FI_ONLY.explanation,
                 ),
                 LfSelectOption(
                     value = TunnelScope.ONLY_THROUGH_VPN.name,
-                    label = "ONLY_THROUGH_VPN (not available)",
-                    supporting = "Unavailable in this build; selecting it reports the platform limitation.",
+                    label = TunnelScope.ONLY_THROUGH_VPN.displayName,
+                    supporting = TunnelScope.ONLY_THROUGH_VPN.explanation,
                 ),
             ),
             onSelect = { value ->
                 val scope = TunnelScope.entries.firstOrNull { it.name == value }
                 if (scope != null) onSelectTunnelScope(scope)
             },
-            supportingText = "Retained for Windows bundle compatibility. LocalFlow VPN Mode is not available in this build.",
+            supportingText = "In Monitor Mode this value is stored only. When LocalFlow VPN is connected, changing scope re-establishes the interface plan; an empty Only-Through list stops the tunnel fail-safe. Wire name retained for bundle compatibility.",
         )
     }
 }
@@ -512,7 +993,7 @@ private fun BundleCard(
         )
         Spacer(Modifier.height(10.dp))
         LfBanner(
-            text = "Export includes settings, IP rules, and app policies only. It never includes runtime status, logs, diagnostic history, secrets, or device identifiers. Import validates and decodes the whole bundle first, skips Windows executable app rules (path without package) with an explicit count, normalizes any requested VPN mode to Monitor Mode, and reports repairs and skips.",
+            text = "Export includes settings, IP rules, and app policies only. It never includes runtime status, logs, diagnostic history, the WireGuard profile, secrets, or device identifiers. Import validates and decodes the whole bundle first, skips Windows executable app rules (path without package) with an explicit count, normalizes any requested VPN mode to Monitor Mode (stopping LocalFlow VPN if it was connected), and reports repairs and skips.",
             kind = LfBannerKind.INFO,
         )
         Spacer(Modifier.height(10.dp))
@@ -689,7 +1170,7 @@ private fun AboutCard(appVersion: String) {
         Spacer(Modifier.height(8.dp))
         LfInfoRow("Version", "$appVersion (versionCode 1)")
         LfInfoRow("Package", "com.localflow.android", monospace = true)
-        LfInfoRow("Mode", "Monitor Mode only · no VpnService, no VPN consent, no route changes")
+        LfInfoRow("Modes", "Monitor Mode (default) or LocalFlow VPN Mode · WireGuard engine · user-approved VpnService consent")
         LfInfoRow("Data", "All configuration, logs, and diagnostic history stay on this device")
         LfInfoRow("Telemetry", "None — no analytics, crash reporting, ads, or cloud sync")
         Spacer(Modifier.height(8.dp))
@@ -700,16 +1181,16 @@ private fun AboutCard(appVersion: String) {
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = "• INTERNET — outbound TCP diagnostics you start and UDP observation sends\n" +
+            text = "• INTERNET — outbound TCP diagnostics you start, UDP observation sends, and the WireGuard tunnel you connect\n" +
                 "• ACCESS_NETWORK_STATE — ConnectivityManager network and VPN transport observation\n" +
                 "• POST_NOTIFICATIONS — optional local failure alerts (Android 13+)\n\n" +
-                "Not requested: QUERY_ALL_PACKAGES, BIND_VPN_SERVICE, location, storage, contacts, or accessibility. File import/export uses the system Storage Access Framework picker.",
+                "Not requested: QUERY_ALL_PACKAGES, location, storage, contacts, or accessibility. VPN access is granted through Android's system VpnService.prepare() consent dialog, not a manifest permission. File import/export and WireGuard .conf import use the system Storage Access Framework picker. The WireGuard tunnel library contributes its own non-exported, BIND_VPN_SERVICE-protected VpnService component.",
             style = MaterialTheme.typography.bodySmall,
             color = LfPalette.MutedText,
         )
         Spacer(Modifier.height(8.dp))
         LfBanner(
-            text = "Ordinary Android apps cannot override another VPN's routes, force apps outside a third-party VPN, or inspect its split-tunnel configuration. LocalFlow reports these limits instead of faking enforcement.",
+            text = "LocalFlow VPN can include or exclude managed apps in its own WireGuard interface plan. Ordinary Android apps still cannot override another VPN's routes, force apps outside a third-party VPN, pin a managed app to Wi-Fi or mobile data, or inspect a third-party VPN's split-tunnel configuration. LocalFlow reports these limits instead of faking enforcement.",
             kind = LfBannerKind.INFO,
         )
     }

@@ -417,7 +417,7 @@ internal fun FinishStep(state: OnboardingUiState, onExit: () -> Unit, viewModel:
             }
         }
         LfBanner(
-            text = "Monitor Mode only: LocalFlow does not start a VPN service, change another VPN's routing, or enforce app policies.",
+            text = "Monitor Mode is the default and starts no VPN service. LocalFlow VPN Mode (WireGuard) starts only after you import a profile, press Connect, and approve Android's VPN consent dialog; it never changes another VPN's routing. Per-app Wi-Fi/cellular pinning remains unsupported.",
             kind = LfBannerKind.INFO,
             title = "Remember",
         )

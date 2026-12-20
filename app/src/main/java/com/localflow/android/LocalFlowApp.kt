@@ -79,6 +79,7 @@ import com.localflow.android.designsystem.LfPalette
 import com.localflow.android.designsystem.LocalLfSnackbarHostState
 import com.localflow.android.designsystem.R
 import com.localflow.android.domain.LocalFlowEngine
+import com.localflow.android.feature.apps.AppPolicyDetailsScreen
 import com.localflow.android.feature.apps.AppsScreen
 import com.localflow.android.feature.dashboard.DashboardScreen
 import com.localflow.android.feature.diagnostics.DiagnosticsScreen
@@ -87,12 +88,15 @@ import com.localflow.android.feature.onboarding.OnboardingScreen
 import com.localflow.android.feature.rules.RulesScreen
 import com.localflow.android.feature.settings.SettingsScreen
 import com.localflow.android.model.UiMessageKind
+import com.localflow.android.model.VpnRuntimeSnapshot
+import com.localflow.android.model.VpnSessionState
 
 object Routes {
     const val DASHBOARD = "dashboard"
     const val RULES = "rules?new={new}"
     const val RULES_BASE = "rules?new=false"
     const val APPS = "apps"
+    const val APP_POLICY_DETAILS = "app-policy/{ruleId}"
     const val NETWORK = "network"
     const val VPN = "vpn"
     const val DIAGNOSTICS = "diagnostics?host={host}&port={port}&ruleId={ruleId}"
@@ -101,6 +105,8 @@ object Routes {
 
     fun diagnosticsRoute(host: String = "", port: Int? = null, ruleId: String? = null): String =
         "diagnostics?host=${Uri.encode(host)}&port=${port?.toString().orEmpty()}&ruleId=${Uri.encode(ruleId.orEmpty())}"
+
+    fun appPolicyDetailsRoute(ruleId: String): String = "app-policy/${Uri.encode(ruleId)}"
 }
 
 data class LfNavItem(
@@ -126,7 +132,7 @@ private val CompactNavKeys = listOf("dashboard", "rules", "apps", "network", "di
 private fun isNavKeySelected(currentRoute: String?, key: String): Boolean = when (key) {
     "dashboard" -> currentRoute == Routes.DASHBOARD
     "rules" -> currentRoute == Routes.RULES || currentRoute == Routes.RULES_BASE
-    "apps" -> currentRoute == Routes.APPS
+    "apps" -> currentRoute == Routes.APPS || currentRoute == Routes.APP_POLICY_DETAILS
     "network" -> currentRoute == Routes.NETWORK
     "vpn" -> currentRoute == Routes.VPN
     "diagnostics" -> currentRoute?.startsWith("diagnostics") == true
@@ -260,11 +266,15 @@ fun LocalFlowApp(engine: LocalFlowEngine) {
                     if (expanded) {
                         ExpandedSidebar(
                             currentRoute = currentRoute,
+                            vpnRuntime = engineView.vpnRuntime,
+                            operatingMode = engineView.operatingMode,
                             onSelect = { item -> navigateTopLevel(item.route) },
                         )
                     } else {
                         MediumRail(
                             currentRoute = currentRoute,
+                            vpnRuntime = engineView.vpnRuntime,
+                            operatingMode = engineView.operatingMode,
                             onSelect = { item -> navigateTopLevel(item.route) },
                         )
                     }
@@ -355,7 +365,24 @@ private fun AppContent(
                 )
             }
             composable(Routes.APPS) {
-                AppsScreen()
+                AppsScreen(
+                    onOpenDetails = { ruleId ->
+                        navController.navigate(Routes.appPolicyDetailsRoute(ruleId)) { launchSingleTop = true }
+                    },
+                )
+            }
+            composable(
+                route = Routes.APP_POLICY_DETAILS,
+                arguments = listOf(
+                    navArgument("ruleId") {
+                        type = NavType.StringType
+                    },
+                ),
+            ) { entry ->
+                AppPolicyDetailsScreen(
+                    ruleId = entry.arguments?.getString("ruleId").orEmpty(),
+                    onBack = { navController.popBackStack() },
+                )
             }
             composable(Routes.NETWORK) {
                 NetworkScreen(
@@ -432,6 +459,8 @@ private fun AppContent(
 @Composable
 private fun ExpandedSidebar(
     currentRoute: String?,
+    vpnRuntime: VpnRuntimeSnapshot,
+    operatingMode: com.localflow.android.model.OperatingMode,
     onSelect: (LfNavItem) -> Unit,
 ) {
     Column(
@@ -458,9 +487,18 @@ private fun ExpandedSidebar(
                         color = LfPalette.MainText,
                     )
                     Text(
-                        text = "Monitor Mode",
+                        text = when {
+                            vpnRuntime.session.isActive -> "LocalFlow VPN · ${vpnRuntime.sessionLabel}"
+                            operatingMode == com.localflow.android.model.OperatingMode.LOCALFLOW_VPN -> "LocalFlow VPN Mode · idle"
+                            else -> "Monitor Mode"
+                        },
                         style = MaterialTheme.typography.labelMedium,
-                        color = LfPalette.Cyan,
+                        color = when {
+                            vpnRuntime.session == VpnSessionState.ESTABLISHED -> LfPalette.Success
+                            vpnRuntime.session.isActive -> LfPalette.Cyan
+                            operatingMode == com.localflow.android.model.OperatingMode.LOCALFLOW_VPN -> LfPalette.Purple
+                            else -> LfPalette.Cyan
+                        },
                     )
                 }
             }
@@ -532,18 +570,36 @@ private fun ExpandedSidebar(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(LfPalette.Cyan),
+                            .background(
+                                when {
+                                    vpnRuntime.session == VpnSessionState.ESTABLISHED -> LfPalette.Success
+                                    vpnRuntime.session.isActive -> LfPalette.Cyan
+                                    operatingMode == com.localflow.android.model.OperatingMode.LOCALFLOW_VPN -> LfPalette.Purple
+                                    else -> LfPalette.Cyan
+                                },
+                            ),
                     )
                     Spacer(Modifier.width(7.dp))
                     Text(
-                        text = "Monitor Mode only",
+                        text = when {
+                            vpnRuntime.session.isActive -> "LocalFlow VPN · ${vpnRuntime.sessionLabel}"
+                            operatingMode == com.localflow.android.model.OperatingMode.LOCALFLOW_VPN -> "LocalFlow VPN Mode · not connected"
+                            else -> "Monitor Mode"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         color = LfPalette.MainText,
                     )
                 }
                 Spacer(Modifier.height(5.dp))
                 Text(
-                    text = "No VPN service, no consent request, no route changes. Rules stay configuration; diagnostics test real sockets.",
+                    text = when {
+                        vpnRuntime.session.isActive ->
+                            "WireGuard upstream: ${vpnRuntime.upstreamLabel}. Android enforces the interface app list; LocalFlow does not verify per-app packets."
+                        operatingMode == com.localflow.android.model.OperatingMode.LOCALFLOW_VPN ->
+                            "Profile ${if (vpnRuntime.profileConfigured) "configured" else "not configured"}. No tunnel runs until Connect and Android VPN consent."
+                        else ->
+                            "No VPN service, no consent request. Rules stay configuration; diagnostics test real sockets."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = LfPalette.MutedText,
                 )
@@ -561,6 +617,8 @@ private fun ExpandedSidebar(
 @Composable
 private fun MediumRail(
     currentRoute: String?,
+    vpnRuntime: VpnRuntimeSnapshot,
+    operatingMode: com.localflow.android.model.OperatingMode,
     onSelect: (LfNavItem) -> Unit,
 ) {
     Row(modifier = Modifier.width(92.dp).fillMaxHeight().background(LfPalette.Sidebar)) {
@@ -574,6 +632,20 @@ private fun MediumRail(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             LfLogo(size = 34.dp)
+            Spacer(Modifier.height(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            vpnRuntime.session == VpnSessionState.ESTABLISHED -> LfPalette.Success
+                            vpnRuntime.session.isActive -> LfPalette.Cyan
+                            operatingMode == com.localflow.android.model.OperatingMode.LOCALFLOW_VPN -> LfPalette.Purple
+                            else -> LfPalette.Cyan
+                        },
+                    ),
+            )
             Spacer(Modifier.height(6.dp))
             Column(
                 modifier = Modifier.selectableGroup(),

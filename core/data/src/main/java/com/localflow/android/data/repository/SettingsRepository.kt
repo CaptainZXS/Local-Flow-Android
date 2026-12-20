@@ -78,13 +78,9 @@ class SettingsRepository @Inject constructor(
     private fun parsePreferences(prefs: Preferences): Settings {
         val defaults = Settings.Defaults
         val rawMode = prefs[Keys.OPERATING_MODE]?.trim()?.uppercase()
-        // LocalFlow VPN Mode is unavailable in this build; never restore it from storage.
-        val mode = when (rawMode) {
-            "LOCALFLOW_VPN" -> OperatingMode.MONITOR
-            else -> OperatingMode.fromWire(rawMode) ?: OperatingMode.MONITOR
-        }
+        val mode = OperatingMode.fromWire(rawMode) ?: OperatingMode.MONITOR
         val rawScope = prefs[Keys.TUNNEL_SCOPE]?.trim()?.uppercase()
-        val scope = TunnelScope.entries.firstOrNull { it.name == rawScope && it == TunnelScope.ALL_EXCEPT_WI_FI_ONLY }
+        val scope = TunnelScope.entries.firstOrNull { it.name == rawScope }
             ?: TunnelScope.ALL_EXCEPT_WI_FI_ONLY
         val raw = Settings(
             logLevel = prefs[Keys.LOG_LEVEL] ?: defaults.logLevel,
@@ -97,7 +93,7 @@ class SettingsRepository @Inject constructor(
             diagnosticTimeoutMs = prefs[Keys.DIAGNOSTIC_TIMEOUT_MS] ?: defaults.diagnosticTimeoutMs,
             udpProbeDefaultEnabled = prefs[Keys.UDP_PROBE_DEFAULT_ENABLED] ?: defaults.udpProbeDefaultEnabled,
         )
-        return SettingsNormalizer.normalize(raw).settings.copy(operatingMode = OperatingMode.MONITOR)
+        return SettingsNormalizer.normalize(raw).settings
     }
 
     private fun writePreferences(prefs: MutablePreferences, settings: Settings) {
@@ -106,8 +102,8 @@ class SettingsRepository @Inject constructor(
         prefs[Keys.AUTO_RECOVERY] = settings.autoRecovery
         prefs[Keys.FOREGROUND_POLL_SECONDS] = settings.foregroundPollSeconds
         prefs[Keys.BACKGROUND_CHECK_MINUTES] = settings.backgroundCheckMinutes
-        prefs[Keys.OPERATING_MODE] = OperatingMode.MONITOR.name
-        prefs[Keys.TUNNEL_SCOPE] = TunnelScope.ALL_EXCEPT_WI_FI_ONLY.name
+        prefs[Keys.OPERATING_MODE] = settings.operatingMode.name
+        prefs[Keys.TUNNEL_SCOPE] = settings.tunnelScope.name
         prefs[Keys.DIAGNOSTIC_TIMEOUT_MS] = settings.diagnosticTimeoutMs.coerceIn(
             Limits.MIN_DIAGNOSTIC_TIMEOUT_MS, Limits.MAX_DIAGNOSTIC_TIMEOUT_MS,
         )

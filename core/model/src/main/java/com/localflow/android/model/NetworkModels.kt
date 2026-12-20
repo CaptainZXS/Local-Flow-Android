@@ -170,8 +170,8 @@ data class VpnObservation(
         val LIMITATIONS: List<String> = listOf(
             "Android reports whether a network uses the VPN transport, but does not expose a third-party VPN's provider, owning app, route table, split-tunnel app list, or kill-switch state to ordinary apps.",
             "Not observing a VPN transport is not proof that no VPN is installed or connected for other apps; OEMs and platform restrictions can limit visibility.",
-            "Android allows only one active VPN connection per user profile. Starting LocalFlow's own VpnService would replace an existing VPN.",
-            "LocalFlow VPN Mode is not available in this build. LocalFlow does not create a VPN interface or request VPN consent.",
+            "Android allows only one active VPN connection per user profile. Connecting LocalFlow VPN replaces an existing VPN through the system consent dialog; LocalFlow never silently stops another VPN.",
+            "LocalFlow observes its own WireGuard-backed VPN session state. For any other VPN, Android does not expose the provider identity, route table, split-tunnel app list, or kill-switch state, so it is shown as 'VPN detected — provider unknown.'",
             "An installed VPN application is not evidence that its VPN is connected. LocalFlow never identifies a provider from package names or interface names.",
         )
     }
@@ -194,8 +194,10 @@ object VpnObservationClassifier {
         val summary = when {
             !observed -> "No active VPN network detected through Android network capabilities. This does not prove no VPN is installed."
             owner == VpnOwnerCategory.LOCALFLOW -> "LocalFlow VPN is active — LocalFlow owns the device's VPN connection."
-            defaultIsVpn -> "Active VPN network: 1 · LocalFlow VPN: not connected · Third-party VPN: detected"
-            else -> "VPN transport observed on ${vpnNetworks.size} network(s) that is not the current default network. Android does not expose the provider, and LocalFlow cannot change its routing."
+            defaultIsVpn -> "VPN detected — provider unknown. Active VPN network: 1 · LocalFlow VPN: not connected. " +
+                "Android exposes the VPN transport but not the provider; LocalFlow cannot change its routing."
+            else -> "VPN detected — provider unknown. VPN transport observed on ${vpnNetworks.size} network(s) that is not the " +
+                "current default network. Android does not expose the provider, and LocalFlow cannot change its routing."
         }
         return VpnObservation(
             vpnTransportObserved = observed,

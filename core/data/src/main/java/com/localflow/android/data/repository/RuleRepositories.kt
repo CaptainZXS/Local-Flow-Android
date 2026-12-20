@@ -15,13 +15,14 @@ import com.localflow.android.data.db.AppRuleEntity
 import com.localflow.android.data.db.IpRuleDao
 import com.localflow.android.data.db.IpRuleEntity
 import com.localflow.android.data.di.IoDispatcher
-import com.localflow.android.model.AppPolicy
 import com.localflow.android.model.AppRule
 import com.localflow.android.model.InstalledApp
 import com.localflow.android.model.IpPolicy
 import com.localflow.android.model.IpRule
 import com.localflow.android.model.IpRuleDraft
+import com.localflow.android.model.NetworkPolicy
 import com.localflow.android.model.PackageBaseline
+import com.localflow.android.model.VpnPolicy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -181,7 +182,8 @@ class AppRuleRepository @Inject constructor(
     suspend fun add(
         packageName: String,
         displayName: String?,
-        policy: AppPolicy,
+        networkPolicy: NetworkPolicy,
+        vpnPolicy: VpnPolicy,
         description: String,
         installed: InstalledApp,
         nowMs: Long = System.currentTimeMillis(),
@@ -210,7 +212,8 @@ class AppRuleRepository @Inject constructor(
             id = generateUniqueId { dao.getById(it) != null },
             name = TextSanitizer.cleanName(displayName, installed.label.ifBlank { packageName }),
             packageName = packageName,
-            policy = policy,
+            networkPolicy = networkPolicy,
+            vpnPolicy = vpnPolicy,
             description = TextSanitizer.cleanDescription(description),
             enabled = true,
             baseline = installed.toBaseline(),
@@ -230,7 +233,8 @@ class AppRuleRepository @Inject constructor(
     suspend fun update(
         id: String,
         displayName: String?,
-        policy: AppPolicy,
+        networkPolicy: NetworkPolicy,
+        vpnPolicy: VpnPolicy,
         description: String,
         nowMs: Long = System.currentTimeMillis(),
     ): EngineResult<AppRule> = withContext(io) {
@@ -238,7 +242,8 @@ class AppRuleRepository @Inject constructor(
             ?: return@withContext EngineResult.Failure(LocalFlowError.NotFound("That app policy no longer exists."))
         val updated = existing.toDomain().copy(
             name = TextSanitizer.cleanName(displayName, existing.name),
-            policy = policy,
+            networkPolicy = networkPolicy,
+            vpnPolicy = vpnPolicy,
             description = TextSanitizer.cleanDescription(description),
             updatedAtEpochMs = nowMs,
         )
@@ -337,7 +342,8 @@ internal fun AppRuleEntity.toDomain(): AppRule = AppRule(
     id = id,
     name = name,
     packageName = packageName,
-    policy = AppPolicy.entries.firstOrNull { it.name == policy } ?: AppPolicy.DEFAULT,
+    networkPolicy = NetworkPolicy.fromWire(networkPolicy) ?: NetworkPolicy.SYSTEM_DEFAULT,
+    vpnPolicy = VpnPolicy.fromWire(vpnPolicy) ?: VpnPolicy.DEFAULT,
     description = description,
     enabled = enabled,
     baseline = baselineVersionCode?.let { code ->
@@ -355,7 +361,8 @@ internal fun AppRule.toEntity(): AppRuleEntity = AppRuleEntity(
     id = id,
     name = name,
     packageName = packageName,
-    policy = policy.name,
+    networkPolicy = networkPolicy.name,
+    vpnPolicy = vpnPolicy.name,
     description = description,
     enabled = enabled,
     baselineVersionCode = baseline?.versionCode,

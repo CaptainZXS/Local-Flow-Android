@@ -53,12 +53,12 @@ object StatusClassifier {
         "Monitor Mode: this rule is saved as a monitoring target. Android cannot enforce a direct route through a third-party VPN."
     private const val PLANNED_IP_DETAIL =
         "THROUGH_VPN is a reserved policy. The rule is stored and shown as PLANNED; LocalFlow does not modify routes or a tunnel for it."
-    private const val VPN_UNAVAILABLE_IP_DETAIL =
-        "LocalFlow VPN Mode is not available in this build. The rule is stored only; no route or tunnel is configured."
-    private const val MONITOR_APP_DETAIL =
-        "App policies are configured but not enforced in Monitor Mode. Android cannot force an application outside a third-party VPN."
-    private const val VPN_UNAVAILABLE_APP_DETAIL =
-        "LocalFlow VPN Mode is not available in this build. The policy is stored but not enforced."
+    private const val LOCALFLOW_VPN_IP_DETAIL =
+        "Saved IP bypass rule. LocalFlow VPN is active with the selected WireGuard engine, but that engine provides no " +
+            "per-destination exclusion (excludeRoute) hook, so this IP is not excluded from LocalFlow's tunnel. Configuration only."
+    private const val LOCALFLOW_VPN_INACTIVE_IP_DETAIL =
+        "LocalFlow VPN Mode is selected but no tunnel is established, so this rule is not enforced. The selected WireGuard " +
+            "engine also provides no per-destination exclusion hook for local network destinations."
     private const val MONITOR_ENFORCEMENT = "Not enforced · Monitor Mode"
     private const val DISABLED_ENFORCEMENT = "Not applicable · rule disabled"
 
@@ -66,6 +66,7 @@ object StatusClassifier {
         rule: IpRule,
         mode: OperatingMode,
         latestDiagnostic: DiagnosticReport? = null,
+        vpnRuntime: VpnRuntimeSnapshot = VpnRuntimeSnapshot(),
     ): IpRuleEvaluation {
         val invalid = !IpV4.isValid(rule.ip)
         val lastDiagnosticSummary = diagnosticSummary(latestDiagnostic)
@@ -109,10 +110,19 @@ object StatusClassifier {
                 lastDiagnosticSummary = lastDiagnosticSummary,
                 lastVerifiedEpochMs = lastVerified,
             )
+            vpnRuntime.session == VpnSessionState.ESTABLISHED -> IpRuleEvaluation(
+                status = RuleStatus.CONFIGURED,
+                detail = LOCALFLOW_VPN_IP_DETAIL,
+                enforcementLabel = "Not enforced by selected tunnel engine",
+                networkLabel = "Not controlled by LocalFlow",
+                nextHopLabel = "Not controlled on Android",
+                lastDiagnosticSummary = lastDiagnosticSummary,
+                lastVerifiedEpochMs = lastVerified,
+            )
             else -> IpRuleEvaluation(
                 status = RuleStatus.CONFIGURED,
-                detail = VPN_UNAVAILABLE_IP_DETAIL,
-                enforcementLabel = "Unavailable · LocalFlow VPN Mode not in this build",
+                detail = LOCALFLOW_VPN_INACTIVE_IP_DETAIL,
+                enforcementLabel = "Not enforced · LocalFlow VPN not established",
                 networkLabel = "Not enforced",
                 nextHopLabel = "Not controlled on Android",
                 lastDiagnosticSummary = lastDiagnosticSummary,
@@ -125,22 +135,65 @@ object StatusClassifier {
         rule: AppRule,
         mode: OperatingMode,
         inspection: PackageInspection,
+        network: NetworkSnapshot = NetworkSnapshot(),
+        vpn: VpnObservation = VpnObservation(),
+        localFlowVpnAvailable: Boolean = false,
+        vpnRuntime: VpnRuntimeSnapshot = VpnRuntimeSnapshot(),
+        activePlan: VpnPolicyPlan? = null,
+        ownPackageName: String? = null,
+        lockdownEnabled: Boolean? = null,
     ): AppRuleEvaluation {
+        val context = PolicyEvaluationContext(
+            operatingMode = mode,
+            localFlowVpnAvailable = localFlowVpnAvailable,
+            localFlowOwnsActiveVpn = vpn.owner == VpnOwnerCategory.LOCALFLOW || vpnRuntime.ownsActiveVpn,
+            wifiAvailable = if (network.isObserved) {
+                network.nonVpnNetworks.any { it.transports.contains(NetworkTransport.WIFI) }
+            } else {
+                null
+            },
+            cellularAvailable = if (network.isObserved) {
+                network.nonVpnNetworks.any { it.transports.contains(NetworkTransport.CELLULAR) }
+            } else {
+                null
+            },
+            vpn = vpn,
+            packageState = inspection.state,
+            ownPackageName = ownPackageName,
+            vpnRuntime = vpnRuntime,
+            activePlan = activePlan,
+            lockdownEnabled = lockdownEnabled,
+        )
+        val combination = AppPolicyEvaluator.evaluate(rule, context)
+        val vpnRouteApplied = combination.vpn.result == PolicyExecutionResult.ENFORCED &&
+            rule.vpnPolicy in setOf(VpnPolicy.THROUGH_VPN, VpnPolicy.BYPASS_VPN)
         val (status, detail) = when {
-            !rule.enabled -> RuleStatus.DISABLED to "Policy disabled. Monitor Mode does not enforce per-app routing."
+            !rule.enabled -> RuleStatus.DISABLED to
+                "Policy disabled. Nothing is applied; the saved network and VPN selections are kept."
             inspection.state == PackageState.MISSING -> RuleStatus.BLOCKED_OR_FAILED to
-                "The managed package is not installed or is not visible under Android package visibility rules. Reinstall it or remove the policy."
+                "The managed package is not installed or is not visible under Android package visibility rules. " +
+                "Reinstall it or remove the policy."
             inspection.state == PackageState.CHANGED -> RuleStatus.CONFIGURED to
-                "The installed package changed since the baseline was approved. Review and approve the current version. " +
-                "Monitor Mode saves this policy only; it does not enforce app routing."
-            mode == OperatingMode.MONITOR -> RuleStatus.CONFIGURED to MONITOR_APP_DETAIL
-            else -> RuleStatus.CONFIGURED to VPN_UNAVAILABLE_APP_DETAIL
+                "The installed package changed since the baseline was approved. Review and approve the current " +
+                "version. ${combination.reason}"
+            mode == OperatingMode.LOCALFLOW_VPN && combination.result == PolicyExecutionResult.BLOCKED ->
+                RuleStatus.BLOCKED_OR_FAILED to combination.reason
+            mode == OperatingMode.LOCALFLOW_VPN && vpnRouteApplied -> RuleStatus.ROUTE_APPLIED to combination.reason
+            else -> RuleStatus.CONFIGURED to combination.reason
         }
         val enforcement = when {
             !rule.enabled -> "Not applicable · policy disabled"
             inspection.state == PackageState.MISSING -> "Not enforced · package unavailable"
-            mode == OperatingMode.MONITOR -> MONITOR_ENFORCEMENT
-            else -> "Unavailable · LocalFlow VPN Mode not in this build"
+            else -> when (combination.result) {
+                PolicyExecutionResult.ENFORCED -> "Enforced · Android VPN interface plan"
+                PolicyExecutionResult.PARTIALLY_SUPPORTED ->
+                    if (vpnRouteApplied) "VPN plan applied · transport selection unsupported"
+                    else "Partially supported"
+                PolicyExecutionResult.CONFIGURED_ONLY -> "Not enforced · saved preference"
+                PolicyExecutionResult.BLOCKED -> "Blocked"
+                PolicyExecutionResult.UNSUPPORTED -> "Not supported by Android"
+                PolicyExecutionResult.VERIFICATION_REQUIRED -> "Verification required"
+            }
         }
         return AppRuleEvaluation(
             status = status,
@@ -148,6 +201,7 @@ object StatusClassifier {
             enforcementLabel = enforcement,
             packageState = inspection.state,
             inspection = inspection,
+            combination = combination,
         )
     }
 
@@ -175,9 +229,12 @@ object StatusClassifier {
         val enabled = views.filter { it.rule.enabled }
         return AppSummary(
             total = views.size,
-            throughVpn = enabled.count { it.rule.policy == AppPolicy.THROUGH_VPN },
-            wifiOnly = enabled.count { it.rule.policy == AppPolicy.WI_FI_ONLY },
-            defaultPolicy = enabled.count { it.rule.policy == AppPolicy.DEFAULT },
+            systemDefault = enabled.count { it.rule.networkPolicy == NetworkPolicy.SYSTEM_DEFAULT },
+            wifiOnly = enabled.count { it.rule.networkPolicy == NetworkPolicy.WIFI_ONLY },
+            mobileDataOnly = enabled.count { it.rule.networkPolicy == NetworkPolicy.MOBILE_DATA_ONLY },
+            throughVpn = enabled.count { it.rule.vpnPolicy == VpnPolicy.THROUGH_VPN },
+            bypassVpn = enabled.count { it.rule.vpnPolicy == VpnPolicy.BYPASS_VPN },
+            defaultVpn = enabled.count { it.rule.vpnPolicy == VpnPolicy.DEFAULT },
             disabled = views.count { !it.rule.enabled },
             failures = views.count { it.evaluation.status == RuleStatus.BLOCKED_OR_FAILED },
             needsReview = enabled.count { it.evaluation.packageState == PackageState.CHANGED },

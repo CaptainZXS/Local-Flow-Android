@@ -27,18 +27,25 @@ data class PackageBaseline(
     val lastUpdateTime: Long? = null,
 )
 
-/** Immutable persisted app-policy definition. Runtime status is never stored. */
+/**
+ * Immutable persisted app-policy definition. The network and VPN dimensions are independent and
+ * are always stored together. Runtime execution status and verification results are never stored
+ * here; they are derived at evaluation time by [AppPolicyEvaluator].
+ */
 data class AppRule(
     val id: String,
     val name: String,
     val packageName: String,
-    val policy: AppPolicy = AppPolicy.DEFAULT,
+    val networkPolicy: NetworkPolicy = NetworkPolicy.SYSTEM_DEFAULT,
+    val vpnPolicy: VpnPolicy = VpnPolicy.DEFAULT,
     val description: String = "",
     val enabled: Boolean = true,
     val baseline: PackageBaseline? = null,
     val createdAtEpochMs: Long,
     val updatedAtEpochMs: Long,
-)
+) {
+    val selection: AppPolicySelection get() = AppPolicySelection(networkPolicy, vpnPolicy)
+}
 
 data class InstalledApp(
     val packageName: String,

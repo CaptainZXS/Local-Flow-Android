@@ -78,6 +78,7 @@ dependencies {
     implementation(project(":core:data"))
     implementation(project(":core:domain"))
     implementation(project(":network:android"))
+    implementation(project(":network:vpn"))
     implementation(project(":feature:dashboard"))
     implementation(project(":feature:onboarding"))
     implementation(project(":feature:rules"))

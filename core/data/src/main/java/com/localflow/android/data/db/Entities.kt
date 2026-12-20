@@ -28,7 +28,10 @@ data class AppRuleEntity(
     @PrimaryKey val id: String,
     val name: String,
     val packageName: String,
-    val policy: String,
+    /** Independent network-selection dimension (NetworkPolicy name). */
+    val networkPolicy: String,
+    /** Independent VPN-routing dimension (VpnPolicy name). */
+    val vpnPolicy: String,
     val description: String,
     val enabled: Boolean,
     val baselineVersionCode: Long?,

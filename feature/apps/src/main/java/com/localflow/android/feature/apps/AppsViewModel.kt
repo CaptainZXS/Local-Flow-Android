@@ -5,11 +5,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.localflow.android.common.EngineResult
 import com.localflow.android.domain.LocalFlowEngine
-import com.localflow.android.model.AppPolicy
 import com.localflow.android.model.AppRule
 import com.localflow.android.model.EngineView
+import com.localflow.android.model.NetworkPolicy
 import com.localflow.android.model.UiMessage
 import com.localflow.android.model.UiMessageKind
+import com.localflow.android.model.VpnPolicy
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -70,12 +71,13 @@ class AppsViewModel @Inject constructor(
         existingRuleId: String?,
         packageName: String,
         displayName: String?,
-        policy: AppPolicy,
+        networkPolicy: NetworkPolicy,
+        vpnPolicy: VpnPolicy,
         description: String,
     ): EngineResult<AppRule> = if (existingRuleId == null) {
-        engine.addAppRule(packageName, displayName, policy, description)
+        engine.addAppRule(packageName, displayName, networkPolicy, vpnPolicy, description)
     } else {
-        engine.updateAppRule(existingRuleId, displayName, policy, description)
+        engine.updateAppRule(existingRuleId, displayName, networkPolicy, vpnPolicy, description)
     }
 
     suspend fun deletePolicy(id: String): EngineResult<Unit> = engine.deleteAppRule(id)

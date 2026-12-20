@@ -44,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -967,16 +968,19 @@ fun LfSelectableRow(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.55f)
             .clip(RoundedCornerShape(10.dp))
             .background(if (selected) LfPalette.PrimaryBlue.copy(alpha = 0.10f) else Color.Transparent)
             .border(1.dp, if (selected) LfPalette.PrimaryBlue.copy(alpha = 0.4f) else LfPalette.SoftBorder, RoundedCornerShape(10.dp))
             .clickable(
+                enabled = enabled,
                 role = Role.RadioButton,
                 interactionSource = interactionSource,
                 indication = null,

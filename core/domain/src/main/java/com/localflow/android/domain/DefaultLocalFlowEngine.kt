@@ -1,5 +1,6 @@
 package com.localflow.android.domain
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
@@ -16,6 +17,8 @@ import com.localflow.android.data.platform.BackgroundWorkScheduler
 import com.localflow.android.data.platform.ConfigBundleStore
 import com.localflow.android.data.platform.NetworkObservationSource
 import com.localflow.android.data.platform.ProbeRunner
+import com.localflow.android.data.platform.VpnControl
+import dagger.hilt.android.qualifiers.ApplicationContext
 import com.localflow.android.data.repository.AppRuleRepository
 import com.localflow.android.data.repository.ConfigRepository
 import com.localflow.android.data.repository.DiagnosticHistoryRepository
@@ -23,7 +26,6 @@ import com.localflow.android.data.repository.IpRuleRepository
 import com.localflow.android.data.repository.OnboardingRepository
 import com.localflow.android.data.repository.SettingsRepository
 import com.localflow.android.model.ActivityItem
-import com.localflow.android.model.AppPolicy
 import com.localflow.android.model.AlertDecider
 import com.localflow.android.model.AppRule
 import com.localflow.android.model.AppRuleView
@@ -42,6 +44,7 @@ import com.localflow.android.model.IpRuleView
 import com.localflow.android.model.IpSummary
 import com.localflow.android.model.LogEntry
 import com.localflow.android.model.LogSeverity
+import com.localflow.android.model.NetworkPolicy
 import com.localflow.android.model.OperatingMode
 import com.localflow.android.model.OnboardingState
 import com.localflow.android.model.RuleStatus
@@ -56,6 +59,11 @@ import com.localflow.android.model.TunnelScope
 import com.localflow.android.model.UiMessage
 import com.localflow.android.model.UiMessageKind
 import com.localflow.android.model.VpnObservationClassifier
+import com.localflow.android.model.VpnPolicy
+import com.localflow.android.model.VpnPolicyCompiler
+import com.localflow.android.model.VpnProfileSummary
+import com.localflow.android.model.VpnRuntimeSnapshot
+import com.localflow.android.model.VpnSessionState
 import com.localflow.android.model.VpnUserChoice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -94,6 +102,8 @@ class DefaultLocalFlowEngine @Inject constructor(
     private val bundleStore: ConfigBundleStore,
     private val backgroundScheduler: BackgroundWorkScheduler,
     private val alertNotifier: AlertNotifier,
+    private val vpnControl: VpnControl,
+    @ApplicationContext private val context: Context,
     @DefaultDispatcher private val dispatcher: CoroutineDispatcher,
 ) : LocalFlowEngine {
 
@@ -124,12 +134,22 @@ class DefaultLocalFlowEngine @Inject constructor(
     private var lastImportSummary: ImportSummary? = null
     private var applying = false
     private var lastNetworkChangeEpochMs: Long? = null
+    private var previousVpnPlanFingerprint: String? = null
+    private var previousOperatingModeForVpn: OperatingMode? = null
+    private var previousVpnSession: VpnSessionState? = null
 
     override suspend fun start() {
         if (started) return
         started = true
         networkSource.start()
         appCatalog.start()
+        try {
+            vpnControl.bootstrap()
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not load the encrypted VPN profile at startup", error)
+        }
         try {
             backgroundScheduler.schedule(settingsRepository.current().backgroundCheckMinutes)
         } catch (error: Exception) {
@@ -160,6 +180,9 @@ class DefaultLocalFlowEngine @Inject constructor(
         }
         scope.launch {
             appCatalog.snapshot.collect { requestReconcile("Application catalog changed") }
+        }
+        scope.launch {
+            vpnControl.runtime.collect { requestReconcile("VPN runtime changed") }
         }
         scope.launch {
             diagnosticHistoryRepository.history.collect { requestReconcile("Diagnostic history changed") }
@@ -264,7 +287,8 @@ class DefaultLocalFlowEngine @Inject constructor(
     override suspend fun addAppRule(
         packageName: String,
         displayName: String?,
-        policy: AppPolicy,
+        networkPolicy: NetworkPolicy,
+        vpnPolicy: VpnPolicy,
         description: String,
     ): EngineResult<AppRule> {
         val installed = appCatalog.snapshot.value.entries.firstOrNull { it.packageName == packageName }
@@ -272,18 +296,32 @@ class DefaultLocalFlowEngine @Inject constructor(
             ?: return EngineResult.Failure(
                 LocalFlowError.NotFound("The selected application is not installed or is not visible under Android package visibility rules."),
             )
-        val result = appRuleRepository.add(packageName, displayName, policy, description, installed)
+        val result = appRuleRepository.add(packageName, displayName, networkPolicy, vpnPolicy, description, installed)
         if (result is EngineResult.Success) {
-            engineLog(LogSeverity.INFO, "App policies", "App policy added: ${result.value.name}")
+            engineLog(
+                LogSeverity.INFO,
+                "App policies",
+                "App policy added: ${result.value.name} (${networkPolicy.name} + ${vpnPolicy.name})",
+            )
             reconcileNow("App policy added")
         }
         return result
     }
 
-    override suspend fun updateAppRule(id: String, displayName: String?, policy: AppPolicy, description: String): EngineResult<AppRule> {
-        val result = appRuleRepository.update(id, displayName, policy, description)
+    override suspend fun updateAppRule(
+        id: String,
+        displayName: String?,
+        networkPolicy: NetworkPolicy,
+        vpnPolicy: VpnPolicy,
+        description: String,
+    ): EngineResult<AppRule> {
+        val result = appRuleRepository.update(id, displayName, networkPolicy, vpnPolicy, description)
         if (result is EngineResult.Success) {
-            engineLog(LogSeverity.INFO, "App policies", "App policy updated: ${result.value.name}")
+            engineLog(
+                LogSeverity.INFO,
+                "App policies",
+                "App policy updated: ${result.value.name} (${networkPolicy.name} + ${vpnPolicy.name})",
+            )
             reconcileNow("App policy updated")
         }
         return result
@@ -404,27 +442,137 @@ class DefaultLocalFlowEngine @Inject constructor(
     }
 
     override suspend fun setOperatingMode(mode: OperatingMode): EngineResult<Settings> {
-        if (mode != OperatingMode.MONITOR) {
-            engineLog(LogSeverity.WARN, "Settings", "Requested LocalFlow VPN Mode is not available in this build.")
-            return EngineResult.Failure(
-                LocalFlowError.PlatformUnsupported(
-                    "LocalFlow VPN Mode is not available in this build. LocalFlow runs in Monitor Mode and does not start a VPN service.",
-                ),
-            )
+        if (mode == OperatingMode.LOCALFLOW_VPN) {
+            val runtime = vpnControl.runtime.value
+            if (!runtime.engineAvailable) {
+                return EngineResult.Failure(
+                    LocalFlowError.PlatformUnsupported("No WireGuard VPN engine is available in this build."),
+                )
+            }
+            if (runtime.profile == null) {
+                return EngineResult.Failure(
+                    LocalFlowError.Validation(
+                        "Import and save a WireGuard profile before selecting LocalFlow VPN Mode.",
+                        field = "profile",
+                    ),
+                )
+            }
         }
-        return EngineResult.Success(settingsRepository.current().copy(operatingMode = OperatingMode.MONITOR))
+        val updated = try {
+            settingsRepository.update { it.copy(operatingMode = mode) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not persist operating mode", error)
+            return EngineResult.Failure(LocalFlowError.Storage("Could not save the operating mode.", error.message))
+        }
+        engineLog(
+            LogSeverity.INFO,
+            "Settings",
+            if (mode == OperatingMode.LOCALFLOW_VPN) {
+                "LocalFlow VPN Mode selected. No tunnel starts until you press Connect and approve Android's VPN consent dialog."
+            } else {
+                "Monitor Mode selected. LocalFlow does not run a VPN service in Monitor Mode."
+            },
+        )
+        reconcileNow("Operating mode changed")
+        return EngineResult.Success(updated)
     }
 
     override suspend fun setTunnelScope(scope: TunnelScope): EngineResult<Settings> {
-        if (scope != TunnelScope.ALL_EXCEPT_WI_FI_ONLY) {
+        val updated = try {
+            settingsRepository.update { it.copy(tunnelScope = scope) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w(TAG, "Could not persist tunnel scope", error)
+            return EngineResult.Failure(LocalFlowError.Storage("Could not save the tunnel scope.", error.message))
+        }
+        engineLog(LogSeverity.INFO, "VPN", "Tunnel scope saved: ${scope.displayName}.")
+        reconcileNow("Tunnel scope changed")
+        return EngineResult.Success(updated)
+    }
+
+    override suspend fun saveVpnProfile(configText: String): EngineResult<VpnProfileSummary> {
+        val result = vpnControl.saveProfile(configText)
+        when (result) {
+            is EngineResult.Success -> {
+                engineLog(
+                    LogSeverity.INFO,
+                    "VPN",
+                    "WireGuard profile saved encrypted at rest: ${result.value.addressFamilyLabel}, " +
+                        "${result.value.dnsServerCount} DNS server(s), ${result.value.mtuLabel}.",
+                )
+                reconcileNow("VPN profile saved")
+            }
+            is EngineResult.Failure ->
+                engineLog(LogSeverity.WARN, "VPN", "WireGuard profile rejected: ${result.error.userMessage}")
+        }
+        return result
+    }
+
+    override suspend fun clearVpnProfile(): EngineResult<Unit> {
+        val result = vpnControl.clearProfile()
+        if (result is EngineResult.Success) {
+            engineLog(LogSeverity.INFO, "VPN", "WireGuard profile removed.")
+            reconcileNow("VPN profile removed")
+        } else if (result is EngineResult.Failure) {
+            engineLog(LogSeverity.WARN, "VPN", "Could not remove WireGuard profile: ${result.error.userMessage}")
+        }
+        return result
+    }
+
+    override suspend fun connectVpn(): EngineResult<VpnRuntimeSnapshot> {
+        val settings = settingsRepository.current()
+        if (settings.operatingMode != OperatingMode.LOCALFLOW_VPN) {
             return EngineResult.Failure(
-                LocalFlowError.PlatformUnsupported(
-                    "The ONLY_THROUGH_VPN tunnel scope is not available in this build. LocalFlow stores rules in Monitor Mode only.",
-                ),
+                LocalFlowError.Validation("Select LocalFlow VPN Mode before connecting.", field = "operatingMode"),
             )
         }
-        return EngineResult.Success(settingsRepository.current().copy(tunnelScope = TunnelScope.ALL_EXCEPT_WI_FI_ONLY))
+        val catalog = appCatalog.snapshot.value
+        val plan = compileVpnPlan(settings, appRuleRepository.getAll(), catalog.entries.map { it.packageName }.toSet())
+        val result = vpnControl.connect(plan)
+        when (result) {
+            is EngineResult.Success -> {
+                engineLog(
+                    LogSeverity.INFO,
+                    "VPN",
+                    "LocalFlow VPN ${result.value.sessionLabel}: ${result.value.activePlanSummary ?: "no plan"}. " +
+                        "Android enforces the interface app list; LocalFlow cannot verify per-app packets.",
+                )
+            }
+            is EngineResult.Failure ->
+                engineLog(LogSeverity.WARN, "VPN", "LocalFlow VPN connect failed: ${result.error.userMessage}")
+        }
+        reconcileNow("VPN connect requested")
+        return result
     }
+
+    override suspend fun disconnectVpn(): EngineResult<VpnRuntimeSnapshot> {
+        val result = vpnControl.disconnect("Disconnected by user")
+        when (result) {
+            is EngineResult.Success -> {
+                engineLog(LogSeverity.INFO, "VPN", "LocalFlow VPN disconnected by user.")
+            }
+            is EngineResult.Failure ->
+                engineLog(LogSeverity.WARN, "VPN", "LocalFlow VPN disconnect failed: ${result.error.userMessage}")
+        }
+        reconcileNow("VPN disconnect requested")
+        return result
+    }
+
+    private fun compileVpnPlan(
+        settings: Settings,
+        appRules: List<AppRule>,
+        installedPackages: Set<String>,
+    ) = VpnPolicyCompiler.compile(
+        VpnPolicyCompiler.Input(
+            scope = settings.tunnelScope,
+            ownPackageName = context.packageName,
+            appRules = appRules,
+            installedPackages = installedPackages,
+        ),
+    )
 
     // ---- Bundle export / import ----
 
@@ -815,8 +963,70 @@ class DefaultLocalFlowEngine @Inject constructor(
         val history = diagnosticHistoryRepository.recent(Limits.DIAGNOSTIC_HISTORY_LIMIT)
         val logs = logRepository.recent(Limits.LOG_RING_LIMIT)
         val onboarding = onboardingRepository.current()
-        val vpn = VpnObservationClassifier.classify(network)
         val logLevel = settings.logLevel
+        val installedPackages = catalog.entries.map { it.packageName }.toSet()
+        val vpnPlan = compileVpnPlan(settings, appRules, installedPackages)
+        var vpnRuntime = vpnControl.runtime.value
+        if (settings.operatingMode != OperatingMode.LOCALFLOW_VPN) {
+            if (vpnRuntime.session != VpnSessionState.DISCONNECTED) {
+                val stopped = vpnControl.disconnect("LocalFlow VPN stopped: Monitor Mode is selected")
+                when (stopped) {
+                    is EngineResult.Success -> {
+                        vpnRuntime = stopped.value
+                        logWithThreshold(
+                            logLevel,
+                            LogSeverity.INFO,
+                            "VPN",
+                            "LocalFlow VPN disconnected because Monitor Mode is selected.",
+                        )
+                    }
+                    is EngineResult.Failure -> {
+                        vpnRuntime = vpnControl.runtime.value
+                        logWithThreshold(
+                            logLevel,
+                            LogSeverity.WARN,
+                            "VPN",
+                            "Could not stop LocalFlow VPN after switching to Monitor Mode: ${stopped.error.userMessage}",
+                        )
+                    }
+                }
+            }
+            previousVpnPlanFingerprint = null
+        } else {
+            val modeChanged = previousOperatingModeForVpn != OperatingMode.LOCALFLOW_VPN
+            val planChanged = previousVpnPlanFingerprint != null && previousVpnPlanFingerprint != vpnPlan.fingerprint
+            if (!modeChanged && planChanged &&
+                (vpnRuntime.session.isActive || vpnRuntime.session == VpnSessionState.BLOCKED_OR_FAILED)
+            ) {
+                when (val applied = vpnControl.applyPlan(vpnPlan)) {
+                    is EngineResult.Success -> {
+                        vpnRuntime = applied.value
+                        logWithThreshold(
+                            logLevel,
+                            LogSeverity.INFO,
+                            "VPN",
+                            "Updated policy applied to LocalFlow VPN interface plan.",
+                        )
+                    }
+                    is EngineResult.Failure -> {
+                        vpnRuntime = vpnControl.runtime.value
+                        logWithThreshold(
+                            logLevel,
+                            LogSeverity.WARN,
+                            "VPN",
+                            "Could not apply the updated policy to LocalFlow VPN: ${applied.error.userMessage}",
+                        )
+                    }
+                }
+            }
+            previousVpnPlanFingerprint = vpnPlan.fingerprint
+        }
+        previousOperatingModeForVpn = settings.operatingMode
+        logVpnRuntimeTransitions(logLevel, vpnRuntime)
+        val vpn = VpnObservationClassifier.classify(
+            snapshot = network,
+            localFlowVpnActive = vpnRuntime.session.isActive,
+        )
 
         if (catalog.refreshedAtEpochMs != lookupCacheStamp) {
             lookupCache.clear()
@@ -828,7 +1038,7 @@ class DefaultLocalFlowEngine @Inject constructor(
             val latest = latestMatchingDiagnostic(history, rule)
             IpRuleView(
                 rule = rule,
-                evaluation = StatusClassifier.classifyIpRule(rule, settings.operatingMode, latest),
+                evaluation = StatusClassifier.classifyIpRule(rule, settings.operatingMode, latest, vpnRuntime),
                 latestDiagnostic = latest,
             )
         }
@@ -837,7 +1047,18 @@ class DefaultLocalFlowEngine @Inject constructor(
             val inspection = BaselineInspector.inspect(rule, installed)
             AppRuleView(
                 rule = rule,
-                evaluation = StatusClassifier.classifyAppRule(rule, settings.operatingMode, inspection),
+                evaluation = StatusClassifier.classifyAppRule(
+                    rule = rule,
+                    mode = settings.operatingMode,
+                    inspection = inspection,
+                    network = network,
+                    vpn = vpn,
+                    localFlowVpnAvailable = vpnRuntime.engineAvailable,
+                    vpnRuntime = vpnRuntime,
+                    activePlan = vpnPlan,
+                    ownPackageName = context.packageName,
+                    lockdownEnabled = vpnRuntime.lockdownEnabled,
+                ),
                 installedApp = installed,
             )
         }
@@ -855,10 +1076,12 @@ class DefaultLocalFlowEngine @Inject constructor(
         val view = EngineView(
             isLoading = false,
             operatingMode = settings.operatingMode,
-            localFlowVpnAvailable = false,
+            localFlowVpnAvailable = vpnRuntime.engineAvailable,
             settings = settings,
             network = network,
             vpn = vpn,
+            vpnRuntime = vpnRuntime,
+            vpnPlan = vpnPlan,
             onboarding = onboarding,
             ipRuleViews = ipRuleViews,
             ipSummary = ipSummary,
@@ -1059,6 +1282,36 @@ class DefaultLocalFlowEngine @Inject constructor(
             }
         }
         previousVpnSignature = vpnSignature
+    }
+
+    private fun logVpnRuntimeTransitions(logLevel: String, runtime: VpnRuntimeSnapshot) {
+        if (previousVpnSession == runtime.session) return
+        val previous = previousVpnSession
+        previousVpnSession = runtime.session
+        if (previous == null) return
+        when (runtime.session) {
+            VpnSessionState.ESTABLISHED -> logWithThreshold(
+                logLevel,
+                LogSeverity.INFO,
+                "VPN",
+                "LocalFlow VPN interface established: ${runtime.activePlanSummary ?: "plan active"} (revision ${runtime.activePlanRevision}).",
+            )
+            VpnSessionState.BLOCKED_OR_FAILED -> logWithThreshold(
+                logLevel,
+                LogSeverity.WARN,
+                "VPN",
+                "LocalFlow VPN blocked or failed: ${runtime.lastError ?: runtime.lastEvent}",
+            )
+            VpnSessionState.DISCONNECTED -> if (previous.isActive) {
+                logWithThreshold(
+                    logLevel,
+                    LogSeverity.WARN,
+                    "VPN",
+                    "LocalFlow VPN disconnected: ${runtime.lastError ?: runtime.lastEvent}",
+                )
+            }
+            else -> Unit
+        }
     }
 
     private fun logCatalogErrors(logLevel: String, error: String?) {

@@ -58,13 +58,19 @@ data class AppRuleEvaluation(
     val enforcementLabel: String,
     val packageState: PackageState,
     val inspection: PackageInspection,
-)
+    val combination: AppPolicyEvaluation,
+) {
+    val executionResult: PolicyExecutionResult get() = combination.result
+    val conflicts: List<PolicyConflict> get() = combination.conflicts
+}
 
 data class AppRuleView(
     val rule: AppRule,
     val evaluation: AppRuleEvaluation,
     val installedApp: InstalledApp? = null,
-)
+) {
+    val selection: AppPolicySelection get() = rule.selection
+}
 
 data class IpSummary(
     val total: Int = 0,
@@ -80,9 +86,12 @@ data class IpSummary(
 
 data class AppSummary(
     val total: Int = 0,
-    val throughVpn: Int = 0,
+    val systemDefault: Int = 0,
     val wifiOnly: Int = 0,
-    val defaultPolicy: Int = 0,
+    val mobileDataOnly: Int = 0,
+    val throughVpn: Int = 0,
+    val bypassVpn: Int = 0,
+    val defaultVpn: Int = 0,
     val disabled: Int = 0,
     val failures: Int = 0,
     val needsReview: Int = 0,
@@ -159,6 +168,9 @@ data class EngineView(
     val settings: Settings = Settings.Defaults,
     val network: NetworkSnapshot = NetworkSnapshot(),
     val vpn: VpnObservation = VpnObservation(),
+    val vpnRuntime: VpnRuntimeSnapshot = VpnRuntimeSnapshot(),
+    /** The plan compiled from the current saved policies; may differ from activePlan until applied. */
+    val vpnPlan: VpnPolicyPlan? = null,
     val onboarding: OnboardingState = OnboardingState(),
     val ipRuleViews: List<IpRuleView> = emptyList(),
     val ipSummary: IpSummary = IpSummary(),
